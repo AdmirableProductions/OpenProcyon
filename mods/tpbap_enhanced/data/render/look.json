@@ -1087,8 +1087,11 @@
     "speed": 0.7,
     "backlit": 1.5,
     "transmission": 0.1,
-    "billow": 0.01,
+    "billow": 0.03,
     "furl": 0.9,
+    "fold_seconds": 3.0,
+    "furl_start": 0.12,
+    "furl_full": 0.95,
     "fan": {
       "races": [
         "Navy"

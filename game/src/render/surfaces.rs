@@ -202,14 +202,35 @@ pub(super) fn surfaces(
     }
 }
 
+/// Which profile block a restyled material belongs to, so a compare key can keep the retail material on.
+pub(super) trait LookBlock {
+    const BLOCK: &'static str;
+}
+impl LookBlock for super::sails::SailMaterial {
+    const BLOCK: &'static str = "sails";
+}
+impl LookBlock for SurfaceMaterial {
+    const BLOCK: &'static str = "surfaces";
+}
+impl LookBlock for super::rules::RuleMaterial {
+    const BLOCK: &'static str = "materials";
+}
+
 /// While the local player sees a ship's hull faded by a cloak, its restyled meshes wear their retail material (which
-/// cloak.rs fades), and their own again once it is solid.
-pub(super) fn cloaked<M: Material>(mut commands: Commands, cloaks: Query<&crate::cloak::Cloak>, meshes: Query<(Entity, &Restyled<M>, Has<MeshMaterial3d<M>>)>) {
+/// cloak.rs fades), and their own again once it is solid. Not retail: a compare key that has the block off also keeps
+/// the retail material; without a compare object the block counts as on.
+pub(super) fn cloaked<M: Material + LookBlock>(
+    compare: Option<Res<super::compare::Compare>>,
+    mut commands: Commands,
+    cloaks: Query<&crate::cloak::Cloak>,
+    meshes: Query<(Entity, &Restyled<M>, Has<MeshMaterial3d<M>>)>,
+) {
+    let block_on = super::compare::shown(compare.as_deref(), M::BLOCK);
     for (e, r, styled) in &meshes {
         let faded = r.ship.and_then(|s| cloaks.get(s).ok()).is_some_and(|c| c.alpha_for(crate::Side::Player) < 1.0);
         if faded && styled {
             super::kit::swap::<M, _>(&mut commands, e, r.original.clone());
-        } else if !faded && !styled {
+        } else if !faded && !styled && block_on {
             super::kit::swap::<StandardMaterial, _>(&mut commands, e, r.styled.clone());
         }
     }

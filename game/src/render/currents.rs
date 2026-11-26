@@ -141,7 +141,7 @@ pub type CurrentMaterial = ExtendedMaterial<StandardMaterial, CurrentGlow>;
 
 pub fn plugin(app: &mut App, look: &Look) {
     if look.currents.is_some() {
-        app.add_plugins(MaterialPlugin::<CurrentMaterial>::default()).add_systems(Update, restyle);
+        app.add_plugins(MaterialPlugin::<CurrentMaterial>::default()).add_systems(Update, (restyle, unstyle).chain());
     }
 }
 
@@ -242,15 +242,26 @@ type Refined = Option<(Handle<Mesh>, Strip)>;
 /// Swaps the retail material of each current strip, once, and its mesh for the denser copy that rolls (`refine`). The shader
 /// scrolls the retail texture itself with the frame clock (`frame.rs`), so the material is never touched again
 /// (`environment::flow_currents` only scrolls its own).
+/// Not retail: the retail mesh and material, so the currents key can put the strip back.
+#[derive(Component)]
+struct CurrentKept {
+    material: Handle<EffectMaterial>,
+    mesh: Handle<Mesh>,
+}
+
 fn restyle(
     mut commands: Commands,
     look: Res<Look>,
+    compare: Option<Res<super::compare::Compare>>,
     noise: Option<Res<NoiseVolume>>,
-    strips: Query<(Entity, &CurrentRibbon, &MeshMaterial3d<EffectMaterial>, &Mesh3d)>,
+    strips: Query<(Entity, &CurrentRibbon, &MeshMaterial3d<EffectMaterial>, &Mesh3d), Without<CurrentKept>>,
     retail: Res<Assets<EffectMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<CurrentMaterial>>,
 ) {
+    if !super::compare::shown(compare.as_deref(), "currents") {
+        return;
+    }
     let (Some(c), Some(noise)) = (&look.currents, noise) else { return };
     let mut made: Vec<(AssetId<Mesh>, Refined)> = vec![];
     for (e, ribbon, mat, mesh) in &strips {
@@ -267,9 +278,21 @@ fn restyle(
         let base = StandardMaterial { uv_transform: default(), ..old.base.clone() };
         let handle = materials.add(CurrentMaterial { base, extension: CurrentGlow { u: c.uniform(ribbon.0, strip), frame: default(), noise: noise.0.clone() } });
         let mut entity = super::kit::swap::<EffectMaterial, _>(&mut commands, e, handle);
+        entity.try_insert(CurrentKept { material: mat.0.clone(), mesh: mesh.0.clone() });
         if let Some((m, _)) = refined {
             entity.try_insert(Mesh3d(m));
         }
+    }
+}
+
+/// Not retail: retail current strips while the currents group is off. No compare object, and this returns.
+fn unstyle(compare: Option<Res<super::compare::Compare>>, mut commands: Commands, strips: Query<(Entity, &CurrentKept), With<MeshMaterial3d<CurrentMaterial>>>) {
+    let Some(compare) = compare else { return };
+    if compare.allows("currents") {
+        return;
+    }
+    for (e, kept) in &strips {
+        commands.entity(e).remove::<(CurrentKept, MeshMaterial3d<CurrentMaterial>)>().insert((MeshMaterial3d(kept.material.clone()), Mesh3d(kept.mesh.clone())));
     }
 }
 

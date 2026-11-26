@@ -277,6 +277,7 @@ fn plumes(
                 Transform { rotation: local.rotation.inverse(), scale: Vec3::ZERO, ..default() },
                 Plume { length: class.length * e.length * l, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0 },
                 NotShadowCaster,
+                super::compare::FrameGated { block: "engines", when_on: None },
             );
             commands.entity(engine).queue_silenced(move |mut fx: EntityWorldMut| {
                 fx.with_child(plume);
@@ -320,6 +321,8 @@ fn plume_motion(
 struct WakeTube {
     wake: Entity,
     ribbon: Handle<Mesh>,
+    /// Not retail: the retail ribbon material, put back while wakes are compared off.
+    retail: Handle<EffectMaterial>,
 }
 
 /// A new wake stops drawing its retail ribbon (wake.rs keeps updating it) and gets crossed ribbons with the wake material,
@@ -348,7 +351,8 @@ fn wakes(
         let tube = meshes.add(crate::fx::placeholder_mesh());
         commands.spawn((
             crate::Scenario,
-            WakeTube { wake: e, ribbon: ribbon.0.clone() },
+            WakeTube { wake: e, ribbon: ribbon.0.clone(), retail: old.0.clone() },
+            super::compare::FrameGated { block: "wakes", when_on: None },
             Mesh3d(tube),
             MeshMaterial3d(material),
             Transform::default(),
@@ -404,17 +408,30 @@ fn crossed_ribbons(
 fn wake_tubes(
     mut commands: Commands,
     look: Res<Look>,
+    compare: Option<Res<super::compare::Compare>>,
     mut tubes: Query<(Entity, &WakeTube, &Mesh3d, &MeshMaterial3d<WakeMaterial>, &mut Visibility)>,
-    wakes: Query<Has<crate::environment::Unseen>, With<crate::wake::Wake>>,
+    wakes: Query<(Has<MeshMaterial3d<EffectMaterial>>, Has<crate::environment::Unseen>), With<crate::wake::Wake>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<WakeMaterial>>,
 ) {
     let Some(w) = &look.wakes else { return };
+    let show = super::compare::shown(compare.as_deref(), "wakes");
     for (e, tube, mesh, mat, mut vis) in &mut tubes {
-        let Ok(unseen) = wakes.get(tube.wake) else {
+        let Ok((retail_on, unseen)) = wakes.get(tube.wake) else {
             commands.entity(e).despawn();
             continue;
         };
+        // Not retail: the retail ribbon draws again while wakes are off. No compare object, and `show` stays true.
+        if compare.is_some() && !show {
+            if !retail_on {
+                commands.entity(tube.wake).try_insert(MeshMaterial3d(tube.retail.clone()));
+            }
+            vis.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        if compare.is_some() && retail_on {
+            commands.entity(tube.wake).try_remove::<MeshMaterial3d<EffectMaterial>>();
+        }
         vis.set_if_neq(if unseen { Visibility::Hidden } else { Visibility::Inherited });
         let built = meshes.get(&tube.ribbon).and_then(|r| match (r.attribute(Mesh::ATTRIBUTE_POSITION), r.attribute(Mesh::ATTRIBUTE_UV_0), r.attribute(Mesh::ATTRIBUTE_COLOR)) {
             (Some(VertexAttributeValues::Float32x3(p)), Some(VertexAttributeValues::Float32x2(uv)), Some(VertexAttributeValues::Float32x4(c))) => {

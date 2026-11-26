@@ -260,7 +260,7 @@ fn draw(
             base: super::kit::additive_base(None),
             extension: BoltGlow { u: BoltUniform { core: b.core.extend(b.brightness), params: Vec4::new(1.0 / b.glow, 0.0, 0.0, 0.0) }, frame: default() },
         });
-        super::kit::spawn_batch_mesh(&mut commands, &mut meshes, material, BoltMesh);
+        super::kit::spawn_batch_mesh(&mut commands, &mut meshes, material, (BoltMesh, super::compare::FrameGated { block: "bolts", when_on: None }));
         return;
     };
     let batch = batch.get_or_insert_with(QuadBatch::with_normals);

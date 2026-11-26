@@ -438,11 +438,11 @@ fn start(
         throw_parts(&mut parts, rule, m.at, m.forward, now, scale, debris);
         if debris.is_some() {
             // The profile supplies both the weapon flash and the material debris. Don't layer the retail impact sprite over them.
-            commands.entity(m.entity).try_insert(HiddenFx);
+            commands.entity(m.entity).try_insert((HiddenFx, super::compare::ProfileHide("bursts")));
         }
         if let Some(flame) = rule.flame {
             // Only replace the drawing when this shader block is active. The original effect still controls the lifetime.
-            commands.entity(m.entity).try_insert((flame, HiddenFx));
+            commands.entity(m.entity).try_insert((flame, HiddenFx, super::compare::ProfileHide("bursts")));
         }
         if rule.shake > 0.0 {
             let d = eye.map_or(0.0, |c| c.distance(m.at));
@@ -597,12 +597,12 @@ fn draw(
         // the meshes go with each battle (Scenario); new ones for the next
         if glows.is_empty() {
             let m = glow_mats.add(BurstMaterial { base: super::kit::additive_base(None), extension: BurstGlow::default() });
-            super::kit::spawn_batch_mesh(&mut commands, &mut meshes, m, Glows);
+            super::kit::spawn_batch_mesh(&mut commands, &mut meshes, m, (Glows, super::compare::FrameGated { block: "bursts", when_on: None }));
         }
         if smokes.is_empty() {
             let base = StandardMaterial { unlit: true, cull_mode: None, double_sided: true, alpha_mode: AlphaMode::Blend, ..default() };
             let m = smoke_mats.add(SmokeMaterial { base, extension: SmokeShade::default() });
-            super::kit::spawn_batch_mesh(&mut commands, &mut meshes, m, Smokes);
+            super::kit::spawn_batch_mesh(&mut commands, &mut meshes, m, (Smokes, super::compare::FrameGated { block: "bursts", when_on: None }));
         }
         return;
     }
@@ -688,10 +688,24 @@ fn unshake(mut commands: Commands, shaken: Option<Res<Shaken>>, mut cams: Query<
 }
 
 /// Colour fringing flaring with the camera's jolt.
-fn aberration(look: Res<Look>, parts: Option<Res<Particles>>, mut cams: Query<(Entity, Option<&mut ChromaticAberration>), With<Camera3d>>, mut commands: Commands) {
+fn aberration(
+    look: Res<Look>,
+    compare: Option<Res<super::compare::Compare>>,
+    parts: Option<Res<Particles>>,
+    mut cams: Query<(Entity, Option<&mut ChromaticAberration>), With<Camera3d>>,
+    mut commands: Commands,
+) {
     let jolt = parts.map_or(0.0, |p| p.shake.min(ABERRATION_JOLT_MAX));
-    let want = look.aberration + look.aberration_pulse * jolt;
+    // Not retail: colour fringing belongs to the camera group. No compare object, and `on` stays true.
+    let on = super::compare::shown(compare.as_deref(), "camera");
+    let want = if on { look.aberration + look.aberration_pulse * jolt } else { 0.0 };
     for (cam, ca) in &mut cams {
+        if !on {
+            if ca.is_some() {
+                commands.entity(cam).remove::<ChromaticAberration>();
+            }
+            continue;
+        }
         match ca {
             Some(mut ca) => {
                 if (ca.intensity - want).abs() > 1e-4 {

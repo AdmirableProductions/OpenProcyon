@@ -109,6 +109,7 @@ pub fn plugin(app: &mut App, look: &Look) {
     if look.beams.is_some() {
         app.insert_resource(crate::combat::beam::Replaced)
             .add_plugins(MaterialPlugin::<BeamMaterial>::default())
+            .add_systems(Update, retail_cylinders)
             .add_systems(PostUpdate, draw.after(bevy::transform::TransformSystems::Propagate));
     }
 }
@@ -330,9 +331,21 @@ pub fn emit(b: &mut QuadBatch, cfg: &Beams, v: &View, eye: Vec3, now: f32) {
 struct BeamMesh;
 
 #[allow(clippy::too_many_arguments)]
+/// Not retail: classic beam cylinders come back while the beams group is off (`combat::beam::draw` checks `Replaced` every frame).
+fn retail_cylinders(compare: Option<Res<super::compare::Compare>>, replaced: Option<Res<crate::combat::beam::Replaced>>, mut commands: Commands) {
+    let Some(compare) = compare else { return };
+    let show = compare.allows("beams");
+    if show && replaced.is_none() {
+        commands.insert_resource(crate::combat::beam::Replaced);
+    } else if !show && replaced.is_some() {
+        commands.remove_resource::<crate::combat::beam::Replaced>();
+    }
+}
+
 fn draw(
     mut commands: Commands,
     look: Res<Look>,
+    compare: Option<Res<super::compare::Compare>>,
     time: Res<Time>,
     lib: Res<Library>,
     guns: Query<(Entity, &GunStates)>,
@@ -351,7 +364,7 @@ fn draw(
             base: super::kit::additive_base(None),
             extension: BeamGlow { u: BeamUniform { core: cfg.core.extend(cfg.brightness), params: Vec4::new(1.0 / cfg.glow, 0.0, 0.0, 0.0) }, frame: default() },
         });
-        super::kit::spawn_batch_mesh(&mut commands, &mut meshes, material, BeamMesh);
+        super::kit::spawn_batch_mesh(&mut commands, &mut meshes, material, (BeamMesh, super::compare::FrameGated { block: "beams", when_on: None }));
         return;
     };
     let batch = batch.get_or_insert_with(QuadBatch::with_normals);
@@ -380,6 +393,9 @@ fn draw(
         }
     }
     vis.set_if_neq(batch.upload(&mut meshes, &mesh.0));
+    if !super::compare::shown(compare.as_deref(), "beams") {
+        vis.set_if_neq(Visibility::Hidden);
+    }
 }
 
 #[cfg(test)]

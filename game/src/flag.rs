@@ -47,7 +47,7 @@ struct Flagged;
 struct Unsnapped;
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Cloth>().add_systems(Update, (spawn, snap, wave, retexture));
+    app.init_resource::<Cloth>().add_systems(Update, (spawn, snap, wave, retexture, lit_follows));
 }
 
 fn spawn(
@@ -238,6 +238,24 @@ fn wave(
         m.insert_attribute(Mesh::ATTRIBUTE_POSITION, cloth_shape(&f, cloth.flutter));
         if cloth.lit {
             m.compute_smooth_normals();
+        }
+    }
+}
+
+/// Not retail: a compare key that turns flags off sets classic cloth; the material's `unlit` follows `Cloth::lit`.
+/// The first time through, spawn has already set it.
+fn lit_follows(cloth: Res<Cloth>, mut last: Local<Option<bool>>, flags: Query<&MeshMaterial3d<StandardMaterial>, With<Flag>>, mut mats: ResMut<Assets<StandardMaterial>>) {
+    if *last == Some(cloth.lit) {
+        return;
+    }
+    let first = last.is_none();
+    *last = Some(cloth.lit);
+    if first {
+        return;
+    }
+    for mat in &flags {
+        if let Some(mut m) = mats.get_mut(&mat.0) {
+            m.unlit = !cloth.lit;
         }
     }
 }

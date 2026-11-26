@@ -2360,5 +2360,31 @@
         1.0
       ]
     }
+  },
+  "compare": {
+    "master": "F1",
+    "groups": [
+      {"id": "sail_energy", "key": "F2", "blocks": ["sails"]},
+      {"id": "sail_billow", "key": "F3", "blocks": ["sails"]},
+      {"id": "sail_furl", "key": "F4", "blocks": ["sails"]},
+      {"id": "engines", "key": "F5", "blocks": ["engines"]},
+      {"id": "wakes", "key": "F6", "blocks": ["wakes"]},
+      {"id": "tracers", "key": "F7", "blocks": ["tracers"]},
+      {"id": "surfaces", "key": "F8", "blocks": ["surfaces"]},
+      {"id": "sky", "key": "F9", "blocks": ["sky"]},
+      {"id": "deckhands", "key": "F10", "blocks": ["deckhands"]},
+      {"id": "lights", "key": "F11", "blocks": ["lights"]},
+      {"id": "black_holes", "key": "Home", "blocks": ["black_holes"]},
+      {"id": "nebulae", "key": "End", "blocks": ["nebulae"]},
+      {"id": "bolts", "key": "Page_Up", "blocks": ["bolts"]},
+      {"id": "currents", "key": "Page_Down", "blocks": ["currents"]},
+      {"id": "bursts", "key": "Insert", "blocks": ["bursts"]},
+      {"id": "beams", "key": "Delete", "blocks": ["beams"]},
+      {"id": "flags", "key": "A", "blocks": ["flags"]},
+      {"id": "camera", "key": "C", "blocks": ["camera"]},
+      {"id": "sun", "key": "D", "blocks": ["sun"]},
+      {"id": "fx", "key": "E", "blocks": ["fx"]},
+      {"id": "hide_effects", "key": "G", "blocks": ["hide_effects"]}
+    ]
   }
 }

@@ -905,6 +905,8 @@ fn staff(
                         NoAutoAabb,
                         NotShadowCaster,
                         VisibilityRange { start_margin: 0.0..0.0, end_margin: kit.range..kit.range + FADE_OUT_RANGE, use_aabb: false },
+                        Visibility::Inherited,
+                        super::compare::FrameGated { block: "deckhands", when_on: Some(Visibility::Inherited) },
                         ChildOf(nodes.frame),
                     ))
                     .id(),

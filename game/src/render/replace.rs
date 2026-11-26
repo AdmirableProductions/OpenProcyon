@@ -15,10 +15,22 @@ use crate::fx::{EffectStarted, FxLib, HiddenFx};
 
 /// Whether an effect (by its file name) is drawn by the profile instead, given the profile.
 pub fn replaced(look: &Look, effect: &str) -> bool {
+    hide_block(look, effect).is_some()
+}
+
+/// Not retail: which compare block hid this effect, so that key can show it again. `None` when the profile does not hide it.
+fn hide_block(look: &Look, effect: &str) -> Option<&'static str> {
     let lower = effect.to_lowercase();
-    look.hide_effects.iter().any(|h| lower.contains(h.as_str()))
-        || (look.black_holes.as_ref().is_some_and(|b| b.replace) && effect.starts_with("BlackHoleRibbons_"))
-        || (effect == "Lightning" && look.bolts.is_some() && look.nebulae.as_ref().is_some_and(|n| n.replaces_storms()))
+    if look.hide_effects.iter().any(|h| lower.contains(h.as_str())) {
+        return Some("hide_effects");
+    }
+    if look.black_holes.as_ref().is_some_and(|b| b.replace) && effect.starts_with("BlackHoleRibbons_") {
+        return Some("black_holes");
+    }
+    if effect == "Lightning" && look.bolts.is_some() && look.nebulae.as_ref().is_some_and(|n| n.replaces_storms()) {
+        return Some("bolts");
+    }
+    None
 }
 
 pub fn plugin(app: &mut App, look: &Look) {
@@ -32,15 +44,15 @@ fn hide_replaced(
     look: Res<Look>,
     lib: Option<Res<FxLib>>,
     mut started: MessageReader<EffectStarted>,
-    mut table: Local<Option<std::collections::HashSet<usize>>>,
+    mut table: Local<Option<std::collections::HashMap<usize, &'static str>>>,
 ) {
     let Some(lib) = lib else { return };
-    let table = table.get_or_insert_with(|| lib.names().filter(|(n, _)| replaced(&look, n)).map(|(_, i)| i).collect());
+    let table = table.get_or_insert_with(|| lib.names().filter_map(|(n, i)| hide_block(&look, n).map(|b| (i, b))).collect::<std::collections::HashMap<_, _>>());
     for m in started.read() {
-        if table.contains(&m.effect) {
+        if let Some(block) = table.get(&m.effect).copied() {
             // short effects can be gone by the time commands apply
-            commands.entity(m.entity).queue_silenced(|mut e: EntityWorldMut| {
-                e.insert(HiddenFx);
+            commands.entity(m.entity).queue_silenced(move |mut e: EntityWorldMut| {
+                e.insert((HiddenFx, super::compare::ProfileHide(block)));
             });
         }
     }

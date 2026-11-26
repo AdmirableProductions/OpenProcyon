@@ -24,7 +24,8 @@
 //! - `currents.rs`: Etherium currents as flowing streaks and sparkles (`shaders/current.wesl`);
 //! - `rules.rs`: the generic `materials` block, any shader of the mod on any matched retail material, one uniform for all;
 //! - `bursts.rs`: sparks, embers, fireballs, shockwaves and smoke thrown by retail effects, glowing hull scars, ether dust
-//!   and the camera jolt with its colour fringing (`shaders/burst.wesl`, `shaders/smoke.wesl`).
+//!   and the camera jolt with its colour fringing (`shaders/burst.wesl`, `shaders/smoke.wesl`);
+//! - `compare.rs`: Not retail: optional `compare` keys in the profile. No object, and this stays off.
 //!
 //! Flags are drawn by flag.rs; the profile only sets its `flag::Cloth`.
 
@@ -41,6 +42,7 @@ pub(crate) mod batch;
 mod beams;
 mod bolts;
 mod bursts;
+mod compare;
 mod currents;
 mod deckhands;
 mod frame;
@@ -328,6 +330,24 @@ pub fn plugin(app: &mut App) {
         app.add_systems(Startup, volnoise::bake);
     }
     app.insert_resource(look.flags).insert_resource(look).add_systems(Update, (camera, anti_alias.after(camera), (sun, sky_light).after(crate::scenario::apply_lighting)));
+    // Not retail: no `compare` object, and none of these systems exist.
+    if let Some(c) = compare::parse(&v) {
+        app.insert_resource(c).add_systems(Update, compare::keys).add_systems(
+            PostUpdate,
+            (
+                compare::frames,
+                compare::park_sails,
+                compare::park_surfaces,
+                compare::park_rules,
+                compare::sail_meshes,
+                compare::camera_gate,
+                compare::sync_exhaust,
+                compare::sync_cloth,
+                compare::sync_hides,
+            )
+                .chain(),
+        );
+    }
 }
 
 /// The player's anti-aliasing option (off / SMAA / MSAA 4x) on every styled game camera, again whenever it changes. SSAO does
@@ -355,10 +375,20 @@ fn anti_alias(mut commands: Commands, look: Res<Look>, mut last: Local<Option<u8
 #[derive(Component)]
 pub struct Styled;
 
-fn camera(mut commands: Commands, look: Res<Look>, cams: Query<Entity, (With<Camera3d>, Without<Styled>)>) {
+fn camera(mut commands: Commands, look: Res<Look>, compare: Option<Res<compare::Compare>>, cams: Query<Entity, (With<Camera3d>, Without<Styled>)>) {
+    // Not retail: a compare object can leave a new camera unstyled. Without one this is the profile's camera, as before.
+    let on = compare::shown(compare.as_deref(), "camera");
+    let depth = compare::shown(compare.as_deref(), "nebulae") && look.nebulae.as_ref().is_some_and(|n| n.rules.iter().any(|r| r.replace));
     for cam in &cams {
         let mut e = commands.entity(cam);
-        e.insert((Styled, bevy::camera::Hdr, look.tonemapping, DebandDither::Enabled));
+        e.insert(Styled);
+        if !on {
+            if depth {
+                e.insert(bevy::core_pipeline::prepass::DepthPrepass);
+            }
+            continue;
+        }
+        e.insert((bevy::camera::Hdr, look.tonemapping, DebandDither::Enabled));
         if look.bloom > 0.0 {
             let mut bloom = Bloom { intensity: look.bloom, ..Bloom::NATURAL };
             if look.bloom_threshold > 0.0 {
@@ -379,7 +409,7 @@ fn camera(mut commands: Commands, look: Res<Look>, cams: Query<Entity, (With<Cam
             e.insert(bevy::pbr::ContactShadows::default());
         }
         // the volumes of replaced clouds end their rays at the scene's depth
-        if look.nebulae.as_ref().is_some_and(|n| n.rules.iter().any(|r| r.replace)) {
+        if depth {
             e.insert(bevy::core_pipeline::prepass::DepthPrepass);
         }
     }
@@ -387,32 +417,59 @@ fn camera(mut commands: Commands, look: Res<Look>, cams: Query<Entity, (With<Cam
 
 /// Distinguishes a sun we styled from a preview rig that opted out via `Styled`.
 #[derive(Component)]
-struct StyledSun;
+struct StyledSun {
+    /// Illuminance before `sun_intensity`, so a compare key can scale it again without compounding.
+    base: f32,
+}
 
 fn sun(
     mut commands: Commands,
     look: Res<Look>,
     map: Res<crate::scenario::MapLighting>,
-    mut suns: Query<(Entity, &mut DirectionalLight, Has<StyledSun>), Or<(Without<Styled>, With<StyledSun>)>>,
+    compare: Option<Res<compare::Compare>>,
+    mut suns: Query<(Entity, &mut DirectionalLight, Option<&StyledSun>), Or<(Without<Styled>, With<StyledSun>)>>,
 ) {
+    // Not retail: with a compare object the sun follows the key every frame. Without one, the first frame is the only scale.
+    let gated = compare.is_some();
+    let on = compare::shown(compare.as_deref(), "sun");
+    let tint = if on { look.sun_color } else { Vec3::ONE };
+    let gain = if on { look.sun_intensity } else { 1.0 };
     for (e, mut sun, styled) in &mut suns {
-        if !styled || map.is_changed() {
-            // Map changes reset the key colour. Use the authored colour, not the already tinted light.
+        if styled.is_none() || map.is_changed() || gated {
             let authored = map.0.map_or(Color::WHITE, |l| l.sun);
-            let c = authored.to_linear().to_vec3() * look.sun_color;
-            sun.color = Color::linear_rgb(c.x, c.y, c.z);
+            let c = authored.to_linear().to_vec3() * tint;
+            let color = Color::linear_rgb(c.x, c.y, c.z);
+            if styled.is_none() || sun.bypass_change_detection().color != color {
+                sun.color = color;
+            }
         }
-        if !styled {
-            sun.shadow_maps_enabled = look.shadows;
-            sun.contact_shadows_enabled = look.contact_shadows;
-            sun.illuminance *= look.sun_intensity;
+        if let Some(styled) = styled {
+            if gated {
+                let want = styled.base * gain;
+                if sun.bypass_change_detection().illuminance != want {
+                    sun.illuminance = want;
+                }
+                let shadows = on && look.shadows;
+                if sun.bypass_change_detection().shadow_maps_enabled != shadows {
+                    sun.shadow_maps_enabled = shadows;
+                }
+                let contact = on && look.contact_shadows;
+                if sun.bypass_change_detection().contact_shadows_enabled != contact {
+                    sun.contact_shadows_enabled = contact;
+                }
+            }
+        } else {
+            let base = sun.illuminance;
+            sun.shadow_maps_enabled = on && look.shadows;
+            sun.contact_shadows_enabled = on && look.contact_shadows;
+            sun.illuminance = base * gain;
             let cascades = CascadeShadowConfigBuilder {
                 num_cascades: SHADOW_CASCADES,
                 first_cascade_far_bound: look.shadow_distance / FIRST_CASCADE_DIVISOR,
                 maximum_distance: look.shadow_distance,
                 ..default()
             };
-            commands.entity(e).insert((Styled, StyledSun, cascades.build()));
+            commands.entity(e).insert((Styled, StyledSun { base }, cascades.build()));
         }
     }
 }
@@ -441,23 +498,30 @@ const SKY_LIGHT_FRAMES: u32 = 30;
 fn sky_light(
     mut commands: Commands,
     look: Res<Look>,
+    compare: Option<Res<compare::Compare>>,
     mut cams: Query<(Entity, Option<&Skybox>, Option<&mut SkyLit>, Has<EnvironmentMapLight>), With<Camera3d>>,
     mut ambient: ResMut<GlobalAmbientLight>,
     map: Res<crate::scenario::MapLighting>,
     mut base: Local<Option<f32>>,
 ) {
+    // Not retail: the camera group owns ambient fill and the sky's image light. Without a compare object both stay as written.
+    let camera_on = compare::shown(compare.as_deref(), "camera");
+    let scale = if camera_on { look.ambient } else { 1.0 };
+    let sky_strength = if camera_on { look.sky_light } else { 0.0 };
+    let floor = if camera_on { look.ambient_floor } else { Vec3::ZERO };
     let base = *base.get_or_insert(ambient.brightness);
-    let brightness = base * look.ambient;
+    let brightness = base * scale;
     if ambient.brightness != brightness {
         ambient.brightness = brightness;
     }
-    if look.ambient_floor != Vec3::ZERO && map.is_changed() {
+    let relight = map.is_changed() || compare.as_ref().is_some_and(|c| c.is_changed());
+    if relight && (floor != Vec3::ZERO || compare.is_some()) {
         let authored = map.0.map_or(Color::WHITE, |l| l.ambient).to_linear().to_vec3();
-        let c = authored.max(look.ambient_floor);
+        let c = authored.max(floor);
         ambient.color = Color::linear_rgb(c.x, c.y, c.z);
     }
     for (cam, sky, done, has_light) in &mut cams {
-        let want = sky.and_then(|s| s.image.clone()).filter(|_| look.sky_light > 0.0);
+        let want = sky.and_then(|s| s.image.clone()).filter(|_| sky_strength > 0.0);
         let mut e = commands.entity(cam);
         match (want, done) {
             (None, Some(_)) => {
@@ -466,7 +530,7 @@ fn sky_light(
             (Some(image), done) if done.as_ref().is_none_or(|d| d.image != image) => {
                 // a new sky: drop the old light so Bevy generates one from this sky
                 e.remove::<EnvironmentMapLight>();
-                e.insert((GeneratedEnvironmentMapLight { environment_map: image.clone(), intensity: look.sky_light, ..default() }, SkyLit { image, frames: 0 }));
+                e.insert((GeneratedEnvironmentMapLight { environment_map: image.clone(), intensity: sky_strength, ..default() }, SkyLit { image, frames: 0 }));
             }
             (Some(_), Some(mut d)) if has_light && d.frames < SKY_LIGHT_FRAMES => {
                 d.frames += 1;

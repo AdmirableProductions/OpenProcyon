@@ -1,9 +1,10 @@
 // Not in the original game. Sail energy for this look (game/src/render/sails.rs; contract: `SailGlowUniform` there).
-// The cloth is lit as a normal StandardMaterial. Over it, muted solar-energy veins shimmer along a honeycomb of
-// light, and a short warm band also lights the fine weave already painted in the texture when the cloth carries one.
-// It is not a second loud pattern. A wide sample that disagrees with the texel is a painted emblem edge: that energy
-// is cut off, so the mark is not brightened and gets no halo. Gathered sails keep only a little of the glow.
-// Each sail has its own phase, so no two bands match. The veins run with the sail's clock and fade as the sail furls.
+// The cloth is lit as a normal StandardMaterial. Over it, muted solar-energy veins run along a honeycomb.
+// A soft crest of brightness, and a small slide of the cells, travels with the wind. Each sail has its own phase.
+// A short warm share of the same crest also lights the fine weave already painted in the texture when the cloth
+// carries one. It is not a second loud pattern. A wide sample that disagrees with the texel is a painted emblem
+// edge: that energy is cut off, so the mark is not brightened and gets no halo. Gathered sails keep only a little
+// of the glow. The veins fade as the sail furls.
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
@@ -15,13 +16,14 @@ import bevy_pbr::render::{
 struct SailGlow {
     // rgb: energy colour (linear). Black = a plain sail, no energy.
     color: vec4<f32>,
-    // x: strength, y: lit fraction of the traveling wave, z: fine sample offset (UV), w: wide sample offset (UV)
+    // x: strength, y: how far a trough of the traveling wave dims the energy (0 flat .. 1 dark),
+    // z: fine sample offset (UV), w: wide sample offset (UV)
     params: vec4<f32>,
     // xyz: direction the sunlight travels (world), w: `backlit`
     sun: vec4<f32>,
     // y: a per-sail phase (radians), w: the sail's row in `sail_state`
     motion: vec4<f32>,
-    // xy: pattern cells per UV unit
+    // xy: pattern cells per UV unit. z: cells from one wave crest to the next. w: cell shift of the honeycomb at a crest
     pattern: vec4<f32>,
 }
 
@@ -87,22 +89,22 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let on_cloth = coarse < 0.08;
     let line = select(0.0, weave, on_cloth);
 
-    // The band travels as 1.5 v + 0.4 u, offset by this sail's phase so no two sails match.
-    // The sail clock runs at `speed` times a wind factor (0.35 stopped .. 1 at full speed).
-    // Times 0.25, a ship at full speed moves the band 0.175 cycles a second at speed 0.7.
-    let along = in.uv.y * 1.5 + in.uv.x * 0.4 - clock * 0.25 + phase * 0.159;
-    let f = fract(along);
-    let aa = max(fwidth(along), 1e-4);
-    let band = 1.0 - smoothstep(band_len, band_len + 2.0 * aa, f);
-
-    // Muted veins along a honeycomb, pulsing with the clock. Soft: no bolts, no crackle.
+    // One soft crest travels with the wind (v, plus a little u) across the honeycomb.
+    // `pattern.z` is cells from crest to crest. `pattern.w` is how far the crest slides the cells.
+    // `params.y` is how far a trough dims the energy. Each sail's phase keeps neighbouring sails apart.
     let cells = max(glow.pattern.xy, vec2<f32>(8.0, 8.0));
-    let p = in.uv * cells;
+    let dir = normalize(vec2<f32>(0.4, 1.5));
+    let across = dot(in.uv * cells, dir);
+    let wavelength = select(5.0, glow.pattern.z, glow.pattern.z > 0.0);
+    let along = across * (6.2831853 / wavelength) - clock * 1.4 + phase;
+    let wave = sin(along);
+    let p = in.uv * cells + dir * (glow.pattern.w * wave);
     let h = hex(p);
     let edge_aa = max(fwidth(h.z), 1e-4);
     let edge = 1.0 - smoothstep(0.05, 0.05 + 1.5 * edge_aa, h.z);
-    let shimmer = 0.4 + 0.6 * (0.5 + 0.5 * sin(clock * 2.1 + phase + in.uv.y * 5.0 + h.z * 10.0));
-    let veins = select(0.0, edge * shimmer, on_cloth);
+    let dim = clamp(band_len, 0.0, 1.0);
+    let crest = mix(1.0 - dim, 1.0, 0.5 + 0.5 * wave);
+    let veins = select(0.0, edge, on_cloth);
 
     // A gathered sail must not keep a sheet of glow. PROVISIONAL: 5% of the open energy when fully folded.
     let gathered = clamp(state.w / 0.9, 0.0, 1.0);
@@ -116,9 +118,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let backlit = clamp(dot(n, glow.sun.xyz), 0.0, 1.0);
     let through = 1.0 + 0.4 * backlit;
 
-    // 16x: the hex line is faint in the texture, so the difference is scaled until it reads, then by `strength`.
-    // Veins are a quieter fill so they read on retail textures that have no painted weave.
-    let added = (line * 16.0 * band + veins * 0.55) * strength * open * wind_lit * through;
+    // The painted weave and the honeycomb share one crest. Quiet: the hex carries the wave, the weave only hints.
+    let added = (line * 6.0 + veins * 0.85) * crest * strength * open * wind_lit * through;
     out.color = vec4<f32>(out.color.rgb + glow.color.rgb * added * out.color.a, out.color.a);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

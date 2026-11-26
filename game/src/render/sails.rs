@@ -38,8 +38,14 @@ pub struct Sails {
     pub matching: Vec<String>,
     /// Sails whose material name contains one of these billow but get glow colour 0 (patched pirate cloth, civilian canvas).
     pub plain: Vec<String>,
-    /// Glow colour (linear) times strength; black = no glow.
+    /// Glow colour (linear) times strength; black = no glow. A race in `colors` uses that colour instead.
     pub glow: Vec3,
+    /// Glow colour per ship race (the class's `race` string). A race with no entry keeps `glow`. Not hardcoded per hull.
+    pub colors: std::collections::HashMap<String, Vec3>,
+    /// Not retail: honeycomb cells from one crest of the energy wave to the next. The crest travels with the sail clock, along the wind.
+    pub wave: f32,
+    /// Not retail: how far a crest slides the honeycomb, in cells.
+    pub distort: f32,
     /// How fast the sail's clock runs at full speed.
     pub speed: f32,
     /// Pattern cells across the sail's longer side; the shader gets cells per UV unit, kept regular however the texture is
@@ -76,7 +82,7 @@ pub struct Fan {
     pub races: Vec<String>,
     /// Ribs the cloth pleats into.
     pub pleats: f32,
-    /// How far the pleats zig-zag out of the sail's plane, a share of the sail's size.
+    /// How far the pleats wave out of the sail's plane, a share of the sail's size.
     pub depth: f32,
 }
 
@@ -96,6 +102,12 @@ impl Sails {
         let n = name.0.to_lowercase();
         self.plain.iter().any(|m| n.contains(m))
     }
+
+    /// The energy colour for a ship's race: its `colors` entry, or `glow` when the race is missing or unknown.
+    fn glow_for(&self, race: Option<&str>) -> Vec3 {
+        let Some(race) = race else { return self.glow };
+        self.colors.iter().find(|(k, _)| k.eq_ignore_ascii_case(race)).map(|(_, c)| *c).unwrap_or(self.glow)
+    }
 }
 
 /// The `sails` block. The shader's four numbers are `params`, or one by one `line`, `wave`, `steady` and `fill`.
@@ -108,6 +120,9 @@ pub fn parse(s: &Value) -> Option<Sails> {
         matching: names(&s["match"], &["sail"]),
         plain: names(&s["plain"], &[]),
         glow: rgb(&s["glow"]).unwrap_or(Vec3::ZERO),
+        colors: s["colors"].as_object().into_iter().flatten().filter_map(|(k, c)| Some((k.clone(), rgb(c)?))).collect(),
+        wave: num(&s["wave"], 5.0).clamp(0.5, 64.0),
+        distort: num(&s["distort"], 0.4).clamp(0.0, 2.0),
         speed: num(&s["speed"], 0.6),
         cells: num(&s["cells"], 16.0),
         params,
@@ -170,7 +185,7 @@ pub struct SailGlowUniform {
     pub sun: Vec4,
     /// y: a per-sail phase (radians), w: the sail's row in `STATE`, which holds what moves (speed share, clock, bulge, fold)
     pub motion: Vec4,
-    /// xy: pattern cells per UV unit along u and v
+    /// xy: pattern cells per UV unit along u and v. z: `wave` (cells between energy crests). w: `distort` (cells the honeycomb slides at a crest).
     pub pattern: Vec4,
     /// For the engine's vertex stage (`sail_fold.wesl`): z pleats, w pleat depth (mesh units). A sail shader may ignore it.
     pub fold: Vec4,
@@ -310,15 +325,17 @@ pub(super) fn sails(
         let phase = (e.index().index() as f32 * 0.618).fract() * std::f32::consts::TAU;
         let row = *next_row;
         *next_row = (row + 1) % MAX_SAILS;
+        let ship = parents.iter_ancestors(e).find(|a| ships.contains(*a));
+        let race = ship.and_then(|e| ships.get(e).ok()).and_then(|sh| lib.as_ref().map(|l| l.classes[sh.class].race.as_str()));
         let handle = sail_mats.add(SailMaterial {
             base,
             extension: SailGlow {
                 u: SailGlowUniform {
-                    color: if s.is_plain(name) { Vec4::ZERO } else { s.glow.extend(0.0) },
+                    color: if s.is_plain(name) { Vec4::ZERO } else { s.glow_for(race).extend(0.0) },
                     params: s.params,
                     sun: Vec4::new(0.0, 0.0, 0.0, s.backlit),
                     motion: Vec4::new(0.0, phase, 0.0, row as f32),
-                    pattern: cells.extend(0.0).extend(0.0),
+                    pattern: cells.extend(s.wave).extend(s.distort),
                     ..default()
                 },
                 frame: default(),
@@ -326,7 +343,6 @@ pub(super) fn sails(
                 state: STATE,
             },
         });
-        let ship = parents.iter_ancestors(e).find(|a| ships.contains(*a));
         // a ship that starts stopped starts with its sails folded
         let furl = ship.and_then(|e| ships.get(e).ok()).map_or(0.0, |sh| f32::from(u8::from(sh.ordered() == 0.0)));
         let restyled = Restyled { original: mat.0.clone(), styled: handle.clone(), ship };
@@ -336,7 +352,6 @@ pub(super) fn sails(
         if !s.opaque {
             entity.try_insert(NotShadowCaster);
         }
-        let race = ship.and_then(|e| ships.get(e).ok()).and_then(|sh| lib.as_ref().map(|l| l.classes[sh.class].race.as_str()));
         let fan = s.fan.as_ref().filter(|f| f.applies(name, race));
         // the mast the fans fold onto: the centre-line geometry of the other parts of this sail's model node
         let mast: Vec<Vec3> = match (fan, parents.get(e)) {
@@ -367,9 +382,7 @@ pub(super) fn sails(
                 m.extension.u.fold = Vec4::new(0.0, 0.0, billow.pleats, billow.depth * billow.size);
             }
             (sail.size, sail.pleats, sail.depth) = (billow.size, billow.pleats, billow.depth);
-            // shaded by the cut cloth's own facets at rest (the fold data keeps the retail normal the cloth bellies along)
-            let mut fine = fine;
-            fine.compute_smooth_normals();
+            // the cut already shares one normal across coincident vertices, so the belly does not split a seam
             let fine = meshes.add(fine);
             entity.try_insert((Mesh3d(fine.clone()), bounds, NoAutoAabb, CutMesh { original: mesh.0.clone(), fine }));
         }
@@ -486,6 +499,21 @@ fn uv_world_scale(mesh: &Mesh) -> Option<Vec2> {
     (weight > 0.0).then(|| sum / weight)
 }
 
+/// Vertices that land on the same point (a sail's wedges do, without sharing the index) take one averaged normal.
+fn smooth_coincident(pos: &[Vec3], nor: &mut [Vec3]) {
+    let mut acc: std::collections::HashMap<[i64; 3], Vec3> = std::collections::HashMap::new();
+    let key = |p: Vec3| p.to_array().map(|c| (c * 1000.0).round() as i64);
+    for (p, n) in pos.iter().zip(nor.iter()) {
+        *acc.entry(key(*p)).or_default() += *n;
+    }
+    for (p, n) in pos.iter().zip(nor.iter_mut()) {
+        let s = acc[&key(*p)];
+        if s.length_squared() > 1e-8 {
+            *n = s.normalize();
+        }
+    }
+}
+
 /// The sail mesh cut so no triangle edge is longer than about a 14th of the sail, keeping position, normal and UV.
 fn subdivide(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Billow)> {
     let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { return None };
@@ -537,6 +565,9 @@ fn subdivide(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Bil
         }
     }
     let mut fine = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    // Wedges of a retail sail meet at coincident vertices they do not share. One normal there, so the belly
+    // (which moves along it) stays continuous and the seam does not open into a dark slit.
+    smooth_coincident(&out_p, &mut out_n);
     fine.insert_attribute(Mesh::ATTRIBUTE_POSITION, out_p.iter().map(|v| v.to_array()).collect::<Vec<_>>());
     fine.insert_attribute(Mesh::ATTRIBUTE_NORMAL, out_n.iter().map(|v| v.to_array()).collect::<Vec<_>>());
     fine.insert_attribute(Mesh::ATTRIBUTE_UV_0, out_uv);
@@ -710,10 +741,9 @@ impl FanSail {
 }
 
 /// A fan sail point folded `amount` (0 open, 1 shut) about its pivot: the angle closes onto the edge, the radius stays, and
-/// the cloth between the ribs zig-zags out of the plane (`pleats` ribs, `depth` units at the rim) as it closes.
+/// the cloth between the ribs waves smoothly out of the plane (`pleats` ribs, `depth` units at the rim) as it closes.
 fn fanned(p: &FanPoint, amount: f32, pleats: f32, depth: f32) -> Vec3 {
-    let wave = (p.span * pleats).fract();
-    let tri = 4.0 * (wave - 0.5).abs() - 1.0;
+    let tri = (p.span * pleats * std::f32::consts::TAU).sin();
     p.pivot + p.to_mast * amount + Quat::IDENTITY.slerp(p.shut, amount) * p.rest + p.n * (depth * amount * p.rim * tri)
 }
 
@@ -905,7 +935,9 @@ fn sail_motion(
 fn sail_energy(
     compare: Option<Res<super::compare::Compare>>,
     look: Res<Look>,
-    sails: Query<(&GltfMaterialName, &Restyled<SailMaterial>)>,
+    lib: Option<Res<crate::combat::Library>>,
+    ships: Query<&crate::Ship>,
+    sails: Query<(&GltfMaterialName, &Restyled<SailMaterial>, &Sail)>,
     mut mats: ResMut<Assets<SailMaterial>>,
     mut seen: Local<Option<u64>>,
 ) {
@@ -920,9 +952,10 @@ fn sail_energy(
     }
     let Some(s) = &look.sails else { return };
     let energy = compare.sail(super::compare::SailPart::Energy);
-    for (name, parked) in &sails {
+    for (name, parked, sail) in &sails {
         let Some(mut m) = mats.get_mut(&parked.styled) else { continue };
-        m.extension.u.color = if !energy || s.is_plain(name) { Vec4::ZERO } else { s.glow.extend(0.0) };
+        let race = sail.ship.and_then(|e| ships.get(e).ok()).and_then(|sh| lib.as_ref().map(|l| l.classes[sh.class].race.as_str()));
+        m.extension.u.color = if !energy || s.is_plain(name) { Vec4::ZERO } else { s.glow_for(race).extend(0.0) };
         m.extension.u.params = if energy { s.params } else { Vec4::ZERO };
     }
 }

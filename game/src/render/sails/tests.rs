@@ -448,3 +448,47 @@ fn a_cut_sail_maps_its_cloth_from_the_hub_for_the_shader() {
         }
     }
 }
+
+#[test]
+fn a_race_picks_its_glow_and_an_unknown_race_keeps_the_fallback() {
+    let s = parse(&serde_json::json!({
+        "glow": [1.0, 0.8, 0.6],
+        "colors": {"Navy": [1.0, 0.58, 0.1], "Pirate": [0.62, 0.02, 0.04], "Procyon": [0.22, 0.45, 1.0]},
+        "wave": 5.0,
+        "distort": 0.4
+    }))
+    .unwrap();
+    assert_eq!(s.glow_for(Some("Navy")), Vec3::new(1.0, 0.58, 0.1));
+    assert_eq!(s.glow_for(Some("pirate")), Vec3::new(0.62, 0.02, 0.04));
+    assert_eq!(s.glow_for(Some("Procyon")), Vec3::new(0.22, 0.45, 1.0));
+    assert_eq!(s.glow_for(Some("Civilian")), s.glow);
+    assert_eq!(s.glow_for(None), s.glow);
+    assert_eq!((s.wave, s.distort), (5.0, 0.4));
+}
+
+#[test]
+fn coincident_vertices_share_one_normal_so_the_belly_does_not_split() {
+    // Two triangles of one square that do not share indices, with different facet normals, meeting on the diagonal.
+    let mut split = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    split.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]]);
+    split.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.2, 1.0], [0.0, 0.2, 1.0], [0.0, 0.2, 1.0], [0.0, -0.2, 1.0], [0.0, -0.2, 1.0], [0.0, -0.2, 1.0]]);
+    split.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    split.insert_indices(Indices::U32(vec![0, 1, 2, 3, 4, 5]));
+    let (fine, b) = subdivide(&split, None, &[]).unwrap();
+    let Some(VertexAttributeValues::Float32x3(drawn)) = fine.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("no normals") };
+    let key = |p: Vec3| p.to_array().map(|c| (c * 1000.0).round() as i64);
+    let mut seen: std::collections::HashMap<[i64; 3], Vec3> = std::collections::HashMap::new();
+    for (i, rest) in b.rest.iter().enumerate() {
+        let n = b.normal[i];
+        match seen.get(&key(*rest)) {
+            Some(prev) => assert!(prev.abs_diff_eq(n, 1e-5), "the belly direction splits at {rest}: {prev} vs {n}"),
+            None => {
+                seen.insert(key(*rest), n);
+            }
+        }
+        let mesh_n = Vec3::from(drawn[i]);
+        assert!(mesh_n.abs_diff_eq(n, 1e-5), "the drawn normal is the belly direction");
+    }
+    // the shared diagonal is in both triangles, so the weld had something to average
+    assert!(seen.len() < b.rest.len());
+}

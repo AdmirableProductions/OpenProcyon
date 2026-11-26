@@ -9,8 +9,8 @@
 //   per vertex, 5 rows: (pin, top, span, rim), (gradient of pin xyz, 1 for a fan point), (gradient of span xyz, fan index), the
 //   quaternion that swings the point about its pivot onto the line the fan closes onto (`FanPoint::shut`), the direction the cloth
 //   bellies out along (xyz: the retail normal; here because the depth and shadow passes get no normals)
-// The mesh's own normals are the cut cloth's geometric ones at rest (so each fan wedge shades as a facet); the bulge and the fold
-// tilt and turn them.
+// The mesh's own normals are continuous across coincident vertices (wedges of a retail sail do not share the
+// index). The bulge and the fold tilt and turn that one normal, so a seam does not open or shade as a hard facet.
 // The normals follow the bulge and the fold analytically (gradients baked once), so nothing is rebuilt on the CPU.
 
 struct SailGlow {
@@ -108,10 +108,10 @@ fn fold(p: vec3<f32>, rest_normal: vec3<f32>, local: u32) -> Folded {
         let q = turn_part(fold_data[at + 3u], a);
         let pleats = sail.fold.z;
         let depth = sail.fold.w;
-        let wave = fract(span * pleats);
-        let tri = 4.0 * abs(wave - 0.5) - 1.0;
+        // a smooth wave, not a kinked zig-zag: the same sine `fanned` uses, so the cloth and its normal stay continuous
+        let tri = sin(span * pleats * 6.2831853);
         out.position = pivot + to_mast * a + rotate(q, d) + plane * (depth * a * rim * tri) + billow;
-        let d_tri = 4.0 * sign(wave - 0.5) * pleats;
+        let d_tri = pleats * 6.2831853 * cos(span * pleats * 6.2831853);
         // rim = |d| / the fan's longest rib, so its gradient is d * rim / |d|^2 (none at the pivot itself, where d is 0)
         let d_rim = d * (rim / max(dot(d, d), 1.0e-8));
         let pleat = depth * a * (rim * d_tri * r2.xyz + tri * d_rim);

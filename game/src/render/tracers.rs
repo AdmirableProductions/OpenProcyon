@@ -178,7 +178,7 @@ pub type TracerMaterial = ExtendedMaterial<StandardMaterial, TracerGlow>;
 
 pub fn plugin(app: &mut App, look: &Look) {
     if look.tracers.is_some() {
-        app.init_resource::<Streaks>().add_plugins(MaterialPlugin::<TracerMaterial>::default()).add_systems(Update, (thin_flight_fx, (tracers, smoke_trails).chain()));
+        app.init_resource::<Streaks>().add_plugins(MaterialPlugin::<TracerMaterial>::default()).add_systems(Update, (thin_flight_fx, thin_gate, (tracers, smoke_trails).chain()));
     }
 }
 
@@ -204,16 +204,52 @@ struct TracerMesh;
 struct SmokeMesh;
 
 /// The retail flight effect riding on a new shell (the effect is the shell's child) keeps `particles` of its rate.
-fn thin_flight_fx(look: Res<Look>, mut started: MessageReader<EffectStarted>, mut fx: Query<(&mut Fx, &ChildOf)>) {
+/// Not retail: the factor last written onto a shell's flight effect, so the tracers key can put the retail rate back.
+#[derive(Component)]
+struct Thinned(f32);
+
+fn thin_flight_fx(
+    look: Res<Look>,
+    compare: Option<Res<super::compare::Compare>>,
+    mut commands: Commands,
+    mut started: MessageReader<EffectStarted>,
+    mut fx: Query<(Entity, &mut Fx, &ChildOf)>,
+) {
     let Some(t) = &look.tracers else { return };
-    if t.particles >= 1.0 {
+    if compare.is_none() {
+        if t.particles >= 1.0 {
+            return;
+        }
+        for m in started.read() {
+            // short effects can be gone already
+            let Ok((_, mut f, parent)) = fx.get_mut(m.entity) else { continue };
+            if m.shell == Some(parent.parent()) {
+                f.rate_scale *= t.particles.max(0.0);
+            }
+        }
         return;
     }
+    let factor = if super::compare::shown(compare.as_deref(), "tracers") { t.particles.max(0.0) } else { 1.0 };
     for m in started.read() {
-        // short effects can be gone already
-        let Ok((mut f, parent)) = fx.get_mut(m.entity) else { continue };
-        if m.shell == Some(parent.parent()) {
-            f.rate_scale *= t.particles.max(0.0);
+        let Ok((e, mut f, parent)) = fx.get_mut(m.entity) else { continue };
+        if m.shell != Some(parent.parent()) {
+            continue;
+        }
+        if (factor - 1.0).abs() > 1e-5 {
+            f.rate_scale *= factor;
+        }
+        commands.entity(e).insert(Thinned(factor));
+    }
+}
+
+/// Not retail: flight effects already thinned follow the tracers key. No compare object, and this returns.
+fn thin_gate(look: Res<Look>, compare: Option<Res<super::compare::Compare>>, mut fx: Query<(&mut Fx, &mut Thinned)>) {
+    let (Some(compare), Some(t)) = (compare, &look.tracers) else { return };
+    let want = if compare.allows("tracers") { t.particles.max(0.0) } else { 1.0 };
+    for (mut f, mut thin) in &mut fx {
+        if (thin.0 - want).abs() > 1e-5 {
+            f.rate_scale *= want / thin.0.max(1e-6);
+            thin.0 = want;
         }
     }
 }
@@ -260,7 +296,7 @@ fn tracers(
             base: super::kit::additive_base(None),
             extension: TracerGlow { u: TracerUniform { core: t.core.extend(t.brightness), params: Vec4::ZERO }, frame: default() },
         });
-        super::kit::spawn_batch_mesh(&mut commands, &mut meshes, material, TracerMesh);
+        super::kit::spawn_batch_mesh(&mut commands, &mut meshes, material, (TracerMesh, super::compare::FrameGated { block: "tracers", when_on: None }));
         return;
     };
     let batch = batch.get_or_insert_with(QuadBatch::with_normals);
@@ -294,7 +330,7 @@ fn smoke_trails(
     let Some((mesh, mat, mut vis)) = target.iter_mut().next() else {
         let base = StandardMaterial { unlit: true, cull_mode: None, double_sided: true, alpha_mode: AlphaMode::Blend, ..default() };
         let m = materials.add(SmokeMaterial { base, extension: default() });
-        super::kit::spawn_batch_mesh(&mut commands, &mut meshes, m, SmokeMesh);
+        super::kit::spawn_batch_mesh(&mut commands, &mut meshes, m, (SmokeMesh, super::compare::FrameGated { block: "tracers", when_on: None }));
         return;
     };
     let now = time.elapsed_secs();

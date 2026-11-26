@@ -369,6 +369,7 @@ fn spawn_volumes(
             Transform::from_scale(size),
             // the shell is hidden, so the proxy says it is shown; the ray march needs the whole box (the camera may be inside it)
             Visibility::Visible,
+            super::compare::FrameGated { block: "nebulae", when_on: Some(Visibility::Visible) },
             bevy::camera::visibility::NoFrustumCulling,
             bevy::light::NotShadowCaster,
             bevy::light::NotShadowReceiver,
@@ -411,7 +412,7 @@ fn update_volumes(
 pub fn plugin(app: &mut App, look: &Look) {
     if look.nebulae.is_some() {
         app.add_plugins((MaterialPlugin::<NebulaMaterial>::default(), MaterialPlugin::<VolumeMaterial>::default()))
-            .add_systems(Update, (hide_shells, spawn_volumes, update_volumes, restyle, update).chain());
+            .add_systems(Update, (hide_shells, spawn_volumes, update_volumes, restyle, unstyle, gate_shells, update).chain());
     }
 }
 
@@ -467,7 +468,10 @@ impl Rule {
 }
 
 /// Hides the retail shell of every cloud a replacing rule matches (the cloud keeps running: nothing but its visibility changes).
-fn hide_shells(mut commands: Commands, look: Res<Look>, clouds: Query<(Entity, &Cloud), Without<ShellHidden>>) {
+fn hide_shells(mut commands: Commands, look: Res<Look>, compare: Option<Res<super::compare::Compare>>, clouds: Query<(Entity, &Cloud), Without<ShellHidden>>) {
+    if !super::compare::shown(compare.as_deref(), "nebulae") {
+        return;
+    }
     let Some(n) = &look.nebulae else { return };
     for (e, cloud) in &clouds {
         if n.find(cloud.effect()).is_some_and(|r| r.replace) {
@@ -478,14 +482,24 @@ fn hide_shells(mut commands: Commands, look: Res<Look>, clouds: Query<(Entity, &
 
 /// Swaps the retail material of every cloud a rule matches, once, keeping its mesh (which still carries the retail colour loop
 /// and the edge fade in its vertex colours) and its texture.
+/// Not retail: the retail shell material, so the nebulae key can put it back.
+#[derive(Component)]
+struct NebulaKept {
+    original: Handle<EffectMaterial>,
+}
+
 fn restyle(
     mut commands: Commands,
     look: Res<Look>,
+    compare: Option<Res<super::compare::Compare>>,
     frame: Res<Frame>,
     clouds: Query<(Entity, &Cloud, &GlobalTransform, &MeshMaterial3d<EffectMaterial>), Without<Volumetric>>,
     retail: Res<Assets<EffectMaterial>>,
     mut materials: ResMut<Assets<NebulaMaterial>>,
 ) {
+    if !super::compare::shown(compare.as_deref(), "nebulae") {
+        return;
+    }
     let Some(n) = &look.nebulae else { return };
     let bolt = Bolt::of(&frame);
     for (e, cloud, at, mat) in &clouds {
@@ -493,7 +507,27 @@ fn restyle(
         let Some(old) = retail.get(&mat.0) else { continue };
         let base = StandardMaterial { base_color: Color::WHITE, base_color_texture: old.base.base_color_texture.clone(), ..old.base.clone() };
         let handle = materials.add(NebulaMaterial { base, extension: NebulaGlow { u: rule.uniform(at.translation(), cloud.radius(), &bolt), frame: default() } });
-        super::kit::swap::<EffectMaterial, _>(&mut commands, e, handle).try_insert(Volumetric);
+        super::kit::swap::<EffectMaterial, _>(&mut commands, e, handle).try_insert((Volumetric, NebulaKept { original: mat.0.clone() }));
+    }
+}
+
+/// Not retail: retail cloud materials while nebulae are off. No compare object, and this returns.
+fn unstyle(compare: Option<Res<super::compare::Compare>>, mut commands: Commands, clouds: Query<(Entity, &NebulaKept), With<Volumetric>>) {
+    let Some(compare) = compare else { return };
+    if compare.allows("nebulae") {
+        return;
+    }
+    for (e, kept) in &clouds {
+        commands.entity(e).remove::<(Volumetric, NebulaKept, MeshMaterial3d<NebulaMaterial>)>().insert(MeshMaterial3d(kept.original.clone()));
+    }
+}
+
+/// Not retail: replaced shells stay hidden only while nebulae are on. No compare object, and this returns.
+fn gate_shells(compare: Option<Res<super::compare::Compare>>, mut shells: Query<&mut Visibility, With<ShellHidden>>) {
+    let Some(compare) = compare else { return };
+    let hidden = compare.allows("nebulae");
+    for mut vis in &mut shells {
+        vis.set_if_neq(if hidden { Visibility::Hidden } else { Visibility::Inherited });
     }
 }
 

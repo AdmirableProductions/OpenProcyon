@@ -10,11 +10,17 @@ use super::Look;
 use crate::fx::{EffectMaterial, ParticleGroup};
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (fx_gain, shell_glow, no_effect_shadows, lit_smoke));
+    app.init_resource::<SmokeLit>().add_systems(Update, (fx_gain, shell_glow, no_effect_shadows, lit_smoke, smoke_gate));
 }
 
-fn fx_gain(look: Res<Look>, mut materials: ResMut<Assets<EffectMaterial>>) {
-    let want = Color::linear_rgb(look.fx_gain, look.fx_gain, look.fx_gain);
+/// Materials `lit_smoke` decided to light, so a compare key can put them back to unlit.
+#[derive(Resource, Default)]
+struct SmokeLit(Vec<AssetId<StandardMaterial>>);
+
+fn fx_gain(look: Res<Look>, compare: Option<Res<super::compare::Compare>>, mut materials: ResMut<Assets<EffectMaterial>>) {
+    // Not retail: the fx group uses 1 (classic) while it is off. No compare object, and this is `look.fx_gain`.
+    let gain = if super::compare::shown(compare.as_deref(), "fx") { look.fx_gain } else { 1.0 };
+    let want = Color::linear_rgb(gain, gain, gain);
     let stale: Vec<_> = materials.iter().filter(|(_, m)| m.base.base_color != want).map(|(id, _)| id).collect();
     for id in stale {
         materials.get_mut(id).unwrap().base.base_color = want;
@@ -22,15 +28,28 @@ fn fx_gain(look: Res<Look>, mut materials: ResMut<Assets<EffectMaterial>>) {
 }
 
 /// The shells' spheres are unlit: past 1 they glow through the bloom like hot shot.
-fn shell_glow(look: Res<Look>, shells: Option<Res<crate::combat::Look>>, mut materials: ResMut<Assets<StandardMaterial>>, mut done: Local<bool>) {
+fn shell_glow(
+    look: Res<Look>,
+    shells: Option<Res<crate::combat::Look>>,
+    compare: Option<Res<super::compare::Compare>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut applied: Local<Option<f32>>,
+) {
     let Some(shells) = shells else { return };
-    if *done {
+    // Not retail: the fx group scales back to 1. The first write, with no compare object, is still `shell_gain` once.
+    let gain = if super::compare::shown(compare.as_deref(), "fx") { look.shell_gain } else { 1.0 };
+    let prev = applied.unwrap_or(1.0);
+    if applied.is_some() && (gain - prev).abs() < 1e-4 {
         return;
     }
-    *done = true;
+    let scale = if applied.is_none() { gain } else { gain / prev.max(1e-6) };
+    *applied = Some(gain);
+    if (scale - 1.0).abs() < 1e-4 {
+        return;
+    }
     for h in [&shells.shell, &shells.enemy_shell] {
         if let Some(mut m) = materials.get_mut(h) {
-            m.base_color = Color::from(m.base_color.to_linear() * look.shell_gain);
+            m.base_color = Color::from(m.base_color.to_linear() * scale);
         }
     }
 }
@@ -59,20 +78,49 @@ fn no_effect_shadows(
 }
 
 /// Smoke, dust and debris particles take the scene's light (sun, sky, flashes), so an explosion lights its own smoke.
-fn lit_smoke(look: Res<Look>, groups: Query<(&ParticleGroup, &MeshMaterial3d<StandardMaterial>), Added<ParticleGroup>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+fn lit_smoke(
+    look: Res<Look>,
+    compare: Option<Res<super::compare::Compare>>,
+    mut lit: ResMut<SmokeLit>,
+    groups: Query<(&ParticleGroup, &MeshMaterial3d<StandardMaterial>), Added<ParticleGroup>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
     if !look.lit_smoke {
         return;
     }
+    let on = super::compare::shown(compare.as_deref(), "fx");
     for (g, m) in &groups {
         if g.additive {
             continue;
         }
-        if let Some(mut m) = materials.get_mut(&m.0)
-            && m.alpha_mode == AlphaMode::Blend
+        if materials.get(&m.0).is_some_and(|mat| mat.alpha_mode == AlphaMode::Blend) {
+            let id = m.0.id();
+            if !lit.0.contains(&id) {
+                lit.0.push(id);
+            }
+            if on && let Some(mut mat) = materials.get_mut(&m.0) {
+                mat.unlit = false;
+                mat.perceptual_roughness = 1.0;
+                mat.reflectance = 0.0;
+            }
+        }
+    }
+}
+
+/// Not retail: smoke `lit_smoke` lit goes back to unlit while the fx group is off. No compare object, and this returns.
+fn smoke_gate(look: Res<Look>, compare: Option<Res<super::compare::Compare>>, lit: Res<SmokeLit>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    let Some(compare) = compare else { return };
+    let on = compare.allows("fx") && look.lit_smoke;
+    for id in &lit.0 {
+        let want_unlit = !on;
+        if materials.get(*id).is_some_and(|m| m.unlit != want_unlit)
+            && let Some(mut m) = materials.get_mut(*id)
         {
-            m.unlit = false;
-            m.perceptual_roughness = 1.0;
-            m.reflectance = 0.0;
+            m.unlit = want_unlit;
+            if on {
+                m.perceptual_roughness = 1.0;
+                m.reflectance = 0.0;
+            }
         }
     }
 }

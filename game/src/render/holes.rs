@@ -205,8 +205,10 @@ pub type HoleMaterial = ExtendedMaterial<StandardMaterial, HoleGlow>;
 
 pub fn plugin(app: &mut App, look: &Look) {
     if look.black_holes.is_some() {
-        app.add_plugins((MaterialPlugin::<HoleMaterial>::default(), MaterialPlugin::<HoleVolumeMaterial>::default(), MaterialPlugin::<RibbonMaterial>::default()))
-            .add_systems(Update, (spawn_discs, spawn_volumes, update_discs, update_volumes, flash_on_swallow, ribbon_gain, restyle_ribbons, update_ribbons).chain());
+        app.add_plugins((MaterialPlugin::<HoleMaterial>::default(), MaterialPlugin::<HoleVolumeMaterial>::default(), MaterialPlugin::<RibbonMaterial>::default())).add_systems(
+            Update,
+            (spawn_discs, spawn_volumes, update_discs, update_volumes, flash_on_swallow, ribbon_gain, restyle_ribbons, unstyle_ribbons, update_ribbons).chain(),
+        );
     }
 }
 
@@ -296,7 +298,10 @@ pub type RibbonMaterial = ExtendedMaterial<StandardMaterial, RibbonGlow>;
 
 /// A hole whose infall ribbons have the profile's material.
 #[derive(Component)]
-pub struct RibbonStyled;
+pub struct RibbonStyled {
+    /// Not retail: the retail ribbon material, put back while black holes are compared off.
+    original: Handle<StandardMaterial>,
+}
 
 impl BlackHoles {
     fn ribbon(&self, centre: Vec3, pull: &Pull, gain: f32) -> RibbonUniform {
@@ -313,14 +318,29 @@ impl BlackHoles {
 fn restyle_ribbons(
     mut commands: Commands,
     look: Res<Look>,
-    holes: Query<(Entity, &Pull, &GlobalTransform), (With<BlackHole>, With<MeshMaterial3d<StandardMaterial>>, Without<RibbonStyled>)>,
+    compare: Option<Res<super::compare::Compare>>,
+    holes: Query<(Entity, &Pull, &GlobalTransform, &MeshMaterial3d<StandardMaterial>), (With<BlackHole>, Without<RibbonStyled>)>,
     mut materials: ResMut<Assets<RibbonMaterial>>,
 ) {
+    if !super::compare::shown(compare.as_deref(), "black_holes") {
+        return;
+    }
     let Some(b) = look.black_holes.as_ref().filter(|b| b.replace) else { return };
-    for (e, pull, at) in &holes {
+    for (e, pull, at, mat) in &holes {
         let handle =
             materials.add(RibbonMaterial { base: super::kit::additive_base(None), extension: RibbonGlow { u: b.ribbon(at.translation(), pull, look.fx_gain), frame: default() } });
-        super::kit::swap::<StandardMaterial, _>(&mut commands, e, handle).try_insert(RibbonStyled);
+        super::kit::swap::<StandardMaterial, _>(&mut commands, e, handle).try_insert(RibbonStyled { original: mat.0.clone() });
+    }
+}
+
+/// Not retail: retail hole ribbons while black holes are off. No compare object, and this returns.
+fn unstyle_ribbons(compare: Option<Res<super::compare::Compare>>, mut commands: Commands, holes: Query<(Entity, &RibbonStyled), With<MeshMaterial3d<RibbonMaterial>>>) {
+    let Some(compare) = compare else { return };
+    if compare.allows("black_holes") {
+        return;
+    }
+    for (e, styled) in &holes {
+        commands.entity(e).remove::<(RibbonStyled, MeshMaterial3d<RibbonMaterial>)>().insert(MeshMaterial3d(styled.original.clone()));
     }
 }
 
@@ -360,7 +380,15 @@ fn spawn_discs(
             let flat = Transform::from_xyz(0.0, -b.drop * pull.radius, 0.0).with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
             (Circle::new(pull.radius).mesh().resolution(64).build(), flat)
         };
-        commands.entity(e).insert(HoleLook).with_child((HoleDisc { flash: 0.0, shown: 0.0 }, Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), tf, bevy::light::NotShadowCaster));
+        commands.entity(e).insert(HoleLook).with_child((
+            HoleDisc { flash: 0.0, shown: 0.0 },
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(material),
+            tf,
+            Visibility::Inherited,
+            super::compare::FrameGated { block: "black_holes", when_on: Some(Visibility::Inherited) },
+            bevy::light::NotShadowCaster,
+        ));
     }
 }
 
@@ -494,6 +522,7 @@ fn spawn_volumes(
             MeshMaterial3d(material),
             Transform::from_scale(size),
             Visibility::Visible,
+            super::compare::FrameGated { block: "black_holes", when_on: Some(Visibility::Visible) },
             bevy::camera::visibility::NoFrustumCulling,
             bevy::light::NotShadowCaster,
             bevy::light::NotShadowReceiver,

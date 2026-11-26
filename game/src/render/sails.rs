@@ -130,7 +130,7 @@ pub fn plugin(app: &mut App, look: &Look) {
         bevy::asset::embedded_asset!(app, "sail_prepass.wesl");
         app.add_plugins(MaterialPlugin::<SailMaterial>::default())
             .add_systems(Startup, make_state)
-            .add_systems(Update, (sails, sail_motion, super::surfaces::cloaked::<SailMaterial>).chain());
+            .add_systems(Update, (sails, sail_motion, sail_energy, super::surfaces::cloaked::<SailMaterial>).chain());
     }
 }
 
@@ -200,6 +200,13 @@ impl MaterialExtension for SailGlow {
 }
 
 pub type SailMaterial = ExtendedMaterial<StandardMaterial, SailGlow>;
+
+/// Not retail: the retail mesh kept when the profile cuts a finer one, so the compare master can put it back.
+#[derive(Component)]
+pub(super) struct CutMesh {
+    pub original: Handle<Mesh>,
+    pub fine: Handle<Mesh>,
+}
 
 /// One sail mesh (with a material of its own) and the ship whose speed drives its glow and billowing.
 #[derive(Component)]
@@ -354,7 +361,8 @@ pub(super) fn sails(
             // shaded by the cut cloth's own facets at rest (the fold data keeps the retail normal the cloth bellies along)
             let mut fine = fine;
             fine.compute_smooth_normals();
-            entity.try_insert((Mesh3d(meshes.add(fine)), bounds, NoAutoAabb));
+            let fine = meshes.add(fine);
+            entity.try_insert((Mesh3d(fine.clone()), bounds, NoAutoAabb, CutMesh { original: mesh.0.clone(), fine }));
         }
         entity.try_insert(sail);
     }
@@ -821,6 +829,7 @@ const FOLD_SECONDS: f32 = 1.5;
 fn sail_motion(
     time: Res<Time>,
     look: Res<Look>,
+    compare: Option<Res<super::compare::Compare>>,
     lib: Option<Res<crate::combat::Library>>,
     ships: Query<&crate::Ship>,
     mut sails: Query<&mut Sail>,
@@ -829,16 +838,57 @@ fn sail_motion(
     let (Some(s), Some(lib)) = (&look.sails, lib) else { return };
     let Some(mut state) = buffers.get_mut(&STATE) else { return };
     let Some(rows) = state.cast_slice_mut::<Vec4>() else { return };
+    // Not retail: billow (and the clock) and furl each follow their own key. No compare object, and this clone does not happen.
+    let billow_on = super::compare::sail_on(compare.as_deref(), super::compare::SailPart::Billow);
+    let furl_on = super::compare::sail_on(compare.as_deref(), super::compare::SailPart::Furl);
+    let tuned = compare.as_ref().map(|_| {
+        let mut cloth = s.clone();
+        if !billow_on {
+            cloth.billow = 0.0;
+            cloth.speed = 0.0;
+        }
+        if !furl_on {
+            cloth.furl = 0.0;
+        }
+        cloth
+    });
+    let s = tuned.as_ref().unwrap_or(s);
     let dt = time.delta_secs();
     for mut sail in &mut sails {
         let share = sail.ship.and_then(|e| ships.get(e).ok()).map_or(0.0, |sh| crate::ship::speed_share(sh.speed, &lib.classes[sh.class]));
         sail.wind += (share - sail.wind) * (dt * WIND_RATE).min(1.0);
         sail.clock += dt * s.speed * (CLOCK_IDLE + CLOCK_WIND * sail.wind);
         // PROVISIONAL: the crew folds the sails on the All Stop order (not when the ship has coasted to a stop), in `FOLD_SECONDS`.
-        let stopped = sail.ship.and_then(|e| ships.get(e).ok()).is_some_and(|sh| sh.ordered() == 0.0);
+        let stopped = furl_on && sail.ship.and_then(|e| ships.get(e).ok()).is_some_and(|sh| sh.ordered() == 0.0);
         sail.furl = (sail.furl + if stopped { dt / FOLD_SECONDS } else { -dt / FOLD_SECONDS }).clamp(0.0, 1.0);
         let fold = sail.fold(s);
         rows[sail.row] = Vec4::new(sail.wind, sail.clock, fold.x, fold.y);
+    }
+}
+
+/// Not retail: one write of the sail glow when a compare key changes it. No compare object, and this returns before any material.
+fn sail_energy(
+    compare: Option<Res<super::compare::Compare>>,
+    look: Res<Look>,
+    sails: Query<(&GltfMaterialName, &Restyled<SailMaterial>)>,
+    mut mats: ResMut<Assets<SailMaterial>>,
+    mut seen: Local<Option<u64>>,
+) {
+    let Some(compare) = compare.as_deref() else { return };
+    if *seen == Some(compare.generation()) {
+        return;
+    }
+    let first = seen.is_none();
+    *seen = Some(compare.generation());
+    if first {
+        return;
+    }
+    let Some(s) = &look.sails else { return };
+    let energy = compare.sail(super::compare::SailPart::Energy);
+    for (name, parked) in &sails {
+        let Some(mut m) = mats.get_mut(&parked.styled) else { continue };
+        m.extension.u.color = if !energy || s.is_plain(name) { Vec4::ZERO } else { s.glow.extend(0.0) };
+        m.extension.u.params = if energy { s.params } else { Vec4::ZERO };
     }
 }
 

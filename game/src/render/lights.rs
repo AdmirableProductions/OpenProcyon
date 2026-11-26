@@ -117,12 +117,15 @@ fn effect_lights(
         }
         let point = PointLight { color: l.color, intensity: l.lumens, range: l.range, radius: l.radius, shadow_maps_enabled: l.shadows, ..default() };
         // short effects can be gone by the time commands apply
-        commands.entity(e).queue_silenced(move |mut fx: EntityWorldMut| match spot {
-            Some(spot) => {
-                fx.with_child((spot, glow, at));
-            }
-            None => {
-                fx.with_child((point, glow, at));
+        commands.entity(e).queue_silenced(move |mut fx: EntityWorldMut| {
+            let gate = super::compare::FrameGated { block: "lights", when_on: Some(Visibility::Inherited) };
+            match spot {
+                Some(spot) => {
+                    fx.with_child((spot, glow, at, Visibility::Inherited, gate));
+                }
+                None => {
+                    fx.with_child((point, glow, at, Visibility::Inherited, gate));
+                }
             }
         });
     }

@@ -88,6 +88,10 @@ const KEYS: &[(KeyCode, &str)] = &[
 pub fn key_name(k: KeyCode) -> &'static str {
     KEYS.iter().find(|e| e.0 == k).map_or("?", |e| e.1)
 }
+/// The key a profile names the way the controls screen prints it (`F1`, `Home`, `Page_Up`).
+pub fn parse_key(name: &str) -> Option<KeyCode> {
+    KEYS.iter().find(|e| e.1 == name).map(|e| e.0)
+}
 /// Whether the control screen may bind this key (Esc cancels capture; unknown keys are ignored).
 pub fn bindable(k: KeyCode) -> bool {
     KEYS.iter().any(|e| e.0 == k)

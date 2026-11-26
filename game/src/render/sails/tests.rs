@@ -16,10 +16,25 @@ fn sail_rules_match_by_name_and_take_shader_numbers_either_way() {
     assert!(s.matches(&name("111front Sail.tga")) && !s.matches(&name("hull.tga")), "default rule: names containing 'sail'");
     assert!(s.is_plain(&name("sails pirate orange.tga")) && !s.is_plain(&name("sail.tga")));
     assert_eq!(s.params.x, 0.04);
+    assert_eq!(s.fold_seconds, FOLD_SECONDS, "fold timing stays the previous 1.5 s unless the look sets it");
+    assert_eq!((s.furl_start, s.furl_full), (None, None), "without the ramp keys, furl is still All Stop only");
     let own = parse(&serde_json::json!({"match": ["canvas"], "params": [1, 2, 3]})).unwrap();
     assert!(own.matches(&name("Canvas_01")) && !own.matches(&name("sail.tga")));
     assert_eq!(own.params, Vec4::new(1.0, 2.0, 3.0, 0.0), "a mod's own shader takes raw params");
     assert!(parse(&Value::Null).is_none());
+}
+
+#[test]
+fn furl_target_keeps_all_stop_unless_the_look_sets_a_speed_ramp() {
+    let stop_only = parse(&serde_json::json!({"furl": 0.9})).unwrap();
+    assert_eq!(furl_target(&stop_only, 0.0, 0.0), 1.0);
+    assert_eq!(furl_target(&stop_only, 0.0, 1.0), 0.0, "coasting at All Ahead still opens: order, not speed");
+    let ramp = parse(&serde_json::json!({"furl": 0.9, "fold_seconds": 3.0, "furl_start": 0.12, "furl_full": 0.95})).unwrap();
+    assert_eq!(ramp.fold_seconds, 3.0);
+    assert_eq!(furl_target(&ramp, 0.0, 1.0), 1.0, "at or below furl_start the sail is gathered");
+    assert_eq!(furl_target(&ramp, 0.12, 1.0), 1.0);
+    assert_eq!(furl_target(&ramp, 0.95, 0.0), 0.0, "at or above furl_full the sail is open, even if ordered to stop");
+    assert!((furl_target(&ramp, 0.535, 1.0) - 0.5).abs() < 1e-5, "linear ramp between the two shares");
 }
 
 #[test]

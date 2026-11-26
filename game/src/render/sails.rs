@@ -55,8 +55,14 @@ pub struct Sails {
     pub billow: f32,
     /// Solid cloth instead of retail's see-through sails (they then also cast shadows).
     pub opaque: bool,
-    /// Share of a sail's height folded away while its ship is ordered to stop; 0 = never, as in classic.
+    /// Share of a sail's height folded away when the sail is fully furled; 0 = never, as in classic.
     pub furl: f32,
+    /// Seconds the crew takes to fold or unfold a sail. Not in the original game. Default 1.5 (the previous engine guess).
+    pub fold_seconds: f32,
+    /// Share of full speed at which furl begins, with `furl_full` the share at which the sail is fully open.
+    /// Not in the original game. Neither set: the sail still folds only on the All Stop order, as before.
+    pub furl_start: Option<f32>,
+    pub furl_full: Option<f32>,
     /// Sails that fold like a hand fan instead of a roller blind.
     pub fan: Option<Fan>,
 }
@@ -110,6 +116,9 @@ pub fn parse(s: &Value) -> Option<Sails> {
         billow: num(&s["billow"], 0.0),
         opaque: s["opaque"].as_bool().unwrap_or(false),
         furl: num(&s["furl"], 0.0).clamp(0.0, 1.0),
+        fold_seconds: num(&s["fold_seconds"], FOLD_SECONDS).max(0.05),
+        furl_start: s.get("furl_start").and_then(Value::as_f64).map(|x| (x as f32).clamp(0.0, 1.0)),
+        furl_full: s.get("furl_full").and_then(Value::as_f64).map(|x| (x as f32).clamp(0.0, 1.0)),
         fan: s["fan"].is_object().then(|| Fan {
             matching: names(&s["fan"]["match"], &[]),
             races: names(&s["fan"]["races"], &["navy"]),
@@ -813,13 +822,35 @@ const WIND_RATE: f32 = 1.2;
 const CLOCK_IDLE: f32 = 0.35;
 /// Further share of the profile's `speed` the clock gains at full wind (with `CLOCK_IDLE` it sums to 1). Engine choice, not the original's.
 const CLOCK_WIND: f32 = 0.65;
-/// PROVISIONAL: seconds the crew takes to fold or unfold a sail; a guess at the original's fold time.
+/// PROVISIONAL: seconds the crew takes to fold or unfold a sail when the look does not set `fold_seconds`.
+/// Engine choice, not in the original game.
 const FOLD_SECONDS: f32 = 1.5;
 
+/// How far a sail should be furled (0 open .. 1 fully gathered) for this ship's speed and order.
+/// With `furl_start` / `furl_full` (not in the original game): a ramp on the ship's share of full speed,
+/// fully gathered at or below `furl_start`, fully open at or above `furl_full`. Without those keys, the
+/// sail still folds only on the All Stop order.
+fn furl_target(s: &Sails, speed_share: f32, ordered: f32) -> f32 {
+    match (s.furl_start, s.furl_full) {
+        (None, None) => {
+            if ordered == 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        (start, full) => {
+            let lo = start.unwrap_or(0.0);
+            let hi = full.unwrap_or(1.0).max(lo + 1e-3);
+            1.0 - ((speed_share - lo) / (hi - lo)).clamp(0.0, 1.0)
+        }
+    }
+}
+
 /// Each sail follows its ship's speed: the share of full speed (smoothed) and a clock that runs faster with it, written with
-/// the bulge and the fold to the sail's row of `STATE`.
+/// the bulge and the fold to the sail's row of `STATE`. Virtual time is used, so the fold, the wind and the clock hold while paused.
 fn sail_motion(
-    time: Res<Time>,
+    time: Res<Time<Virtual>>,
     look: Res<Look>,
     lib: Option<Res<crate::combat::Library>>,
     ships: Query<&crate::Ship>,
@@ -829,14 +860,18 @@ fn sail_motion(
     let (Some(s), Some(lib)) = (&look.sails, lib) else { return };
     let Some(mut state) = buffers.get_mut(&STATE) else { return };
     let Some(rows) = state.cast_slice_mut::<Vec4>() else { return };
+    if time.is_paused() {
+        return;
+    }
     let dt = time.delta_secs();
+    let seconds = s.fold_seconds.max(0.05);
     for mut sail in &mut sails {
-        let share = sail.ship.and_then(|e| ships.get(e).ok()).map_or(0.0, |sh| crate::ship::speed_share(sh.speed, &lib.classes[sh.class]));
+        let (share, ordered) = sail.ship.and_then(|e| ships.get(e).ok()).map_or((0.0, 0.0), |sh| (crate::ship::speed_share(sh.speed, &lib.classes[sh.class]), sh.ordered()));
         sail.wind += (share - sail.wind) * (dt * WIND_RATE).min(1.0);
         sail.clock += dt * s.speed * (CLOCK_IDLE + CLOCK_WIND * sail.wind);
-        // PROVISIONAL: the crew folds the sails on the All Stop order (not when the ship has coasted to a stop), in `FOLD_SECONDS`.
-        let stopped = sail.ship.and_then(|e| ships.get(e).ok()).is_some_and(|sh| sh.ordered() == 0.0);
-        sail.furl = (sail.furl + if stopped { dt / FOLD_SECONDS } else { -dt / FOLD_SECONDS }).clamp(0.0, 1.0);
+        let target = furl_target(s, share, ordered);
+        let step = dt / seconds;
+        sail.furl = (sail.furl + (target - sail.furl).clamp(-step, step)).clamp(0.0, 1.0);
         let fold = sail.fold(s);
         rows[sail.row] = Vec4::new(sail.wind, sail.clock, fold.x, fold.y);
     }

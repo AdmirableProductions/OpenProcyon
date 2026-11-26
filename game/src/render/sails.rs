@@ -57,10 +57,10 @@ pub struct Sails {
     pub opaque: bool,
     /// Share of a sail's height folded away when the sail is fully furled; 0 = never, as in classic.
     pub furl: f32,
-    /// Seconds the crew takes to fold or unfold a sail. Not in the original game. Default 1.5 (the previous engine guess).
+    /// Seconds the crew takes to fold or unfold a sail. Not retail: default 1.5 (the previous engine guess).
     pub fold_seconds: f32,
     /// Share of full speed at which furl begins, with `furl_full` the share at which the sail is fully open.
-    /// Not in the original game. Neither set: the sail still folds only on the All Stop order, as before.
+    /// Not retail: neither set, the sail still folds only on the All Stop order, as before.
     pub furl_start: Option<f32>,
     pub furl_full: Option<f32>,
     /// Sails that fold like a hand fan instead of a roller blind.
@@ -823,11 +823,11 @@ const CLOCK_IDLE: f32 = 0.35;
 /// Further share of the profile's `speed` the clock gains at full wind (with `CLOCK_IDLE` it sums to 1). Engine choice, not the original's.
 const CLOCK_WIND: f32 = 0.65;
 /// PROVISIONAL: seconds the crew takes to fold or unfold a sail when the look does not set `fold_seconds`.
-/// Engine choice, not in the original game.
+/// Engine choice, Not retail:
 const FOLD_SECONDS: f32 = 1.5;
 
 /// How far a sail should be furled (0 open .. 1 fully gathered) for this ship's speed and order.
-/// With `furl_start` / `furl_full` (not in the original game): a ramp on the ship's share of full speed,
+/// With `furl_start` / `furl_full` (Not retail:) a ramp on the ship's share of full speed,
 /// fully gathered at or below `furl_start`, fully open at or above `furl_full`. Without those keys, the
 /// sail still folds only on the All Stop order.
 fn furl_target(s: &Sails, speed_share: f32, ordered: f32) -> f32 {

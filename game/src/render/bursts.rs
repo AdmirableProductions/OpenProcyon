@@ -40,7 +40,9 @@ const SHAKE_FALLOFF_DISTANCE: f32 = 150.0;
 const ABERRATION_JOLT_MAX: f32 = 2.0;
 /// Smoke from a flame source starts this fraction of the flame's height above its anchor. Engine choice, not the original's.
 const SMOKE_FLAME_LIFT: f32 = 0.8;
-/// Ether dust: modulus of the cheap per-mote hash (a prime, so motes do not line up). Engine choice, not the original's.
+/// Ether dust: modulus of the per-mote hash (a prime). Engine choice, not the original's. A shared linear hash of the
+/// mote index put every speck on one line through the box (a dotted line that sits in front of the camera); each
+/// channel is mixed on its own so they fill the volume.
 const MOTE_HASH_MODULUS: u32 = 10007;
 /// Ether dust: radius of the fade-out around the lens, as a fraction of the box's half size. Engine choice, not the original's.
 const MOTE_NEAR_FRACTION: f32 = 0.08;
@@ -643,23 +645,33 @@ fn draw(
     parts.shake *= (1.0 - time.delta_secs() * SHAKE_DECAY).max(0.0);
 }
 
+/// Unit hash in 0..1 for mote `i`, channel `k`. Channels are mixed separately so homes are not colinear on the torus.
+fn mote_hash(i: u32, k: u32) -> f32 {
+    let mut x = i.wrapping_add(1).wrapping_mul(0x9E37_79B9).wrapping_add(k.wrapping_mul(0x85EB_CA6B));
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846C_A68B);
+    x ^= x >> 16;
+    (x % MOTE_HASH_MODULUS) as f32 / MOTE_HASH_MODULUS as f32
+}
+
 /// Specks of dust in a box around the camera, each drifting slowly on its own; the box wraps, so they never run out.
 fn motes(b: &mut QuadBatch, m: &Part, eye: Vec3, now: f32, cam: &GlobalTransform) {
     let half = m.speed.max(1.0);
     let span = 2.0 * half;
     let (right, up, back) = (cam.right().as_vec3(), cam.up().as_vec3(), cam.back().as_vec3());
     for i in 0..m.count {
-        let h = |k: u32| ((i.wrapping_mul(2654435761).wrapping_add(k.wrapping_mul(40503))) % MOTE_HASH_MODULUS) as f32 / MOTE_HASH_MODULUS as f32;
-        let home = Vec3::new(h(1), h(2), h(3)) * span;
-        let drift = Vec3::new(h(4) - 0.5, (h(5) - 0.5) * 0.3, h(6) - 0.5) * 2.0 * now;
+        let home = Vec3::new(mote_hash(i, 1), mote_hash(i, 2), mote_hash(i, 3)) * span;
+        let drift = Vec3::new(mote_hash(i, 4) - 0.5, (mote_hash(i, 5) - 0.5) * 0.3, mote_hash(i, 6) - 0.5) * 2.0 * now;
         let rel = (home + drift - eye).rem_euclid(Vec3::splat(span)) - Vec3::splat(half);
         let p = eye + rel;
         // fade in from the box's edge and very near the lens; `age` carries that fade (1 = gone)
         let edge = (rel.abs().max_element() / half).clamp(0.0, 1.0);
         let near = (rel.length() / (half * MOTE_NEAR_FRACTION)).clamp(0.0, 1.0);
         let fade = 1.0 - (1.0 - edge * edge) * near;
-        let s = m.size * (0.5 + h(7));
-        quad(b, Kind::Mote, p, right * s, up * s, back, m.color, fade, (h(8) * 63.0) as u32);
+        let s = m.size * (0.5 + mote_hash(i, 7));
+        quad(b, Kind::Mote, p, right * s, up * s, back, m.color, fade, (mote_hash(i, 8) * 63.0) as u32);
     }
 }
 

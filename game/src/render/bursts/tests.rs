@@ -174,3 +174,19 @@ fn quads_carry_kind_seed_and_age_and_motes_fill_the_box() {
     assert_eq!(m.pos.len(), 4 * 300);
     assert!(m.pos.iter().all(|p| (Vec3::from(*p) - Vec3::new(1000.0, 5.0, -300.0)).abs().max_element() <= 121.0), "around the camera");
 }
+
+#[test]
+fn ether_dust_homes_do_not_lie_on_a_line() {
+    let n = 64u32;
+    let mut shift = Vec::new();
+    for i in 0..n {
+        let x = super::mote_hash(i, 1);
+        let y = super::mote_hash(i, 2);
+        let z = super::mote_hash(i, 3);
+        assert!((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y) && (0.0..1.0).contains(&z));
+        shift.push((y - x).rem_euclid(1.0));
+    }
+    let mean = shift.iter().sum::<f32>() / n as f32;
+    let var = shift.iter().map(|d| (d - mean) * (d - mean)).sum::<f32>() / n as f32;
+    assert!(var > 0.01, "a shared linear hash kept y-x constant and drew a dotted line; var={var}");
+}

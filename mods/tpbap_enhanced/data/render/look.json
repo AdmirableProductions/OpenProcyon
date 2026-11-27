@@ -1102,7 +1102,11 @@
       ]
     },
     "wave": 5.0,
-    "distort": 0.4,
+    "distort": 0.0,
+    "glow_strength": 0.06,
+    "line_width": 0.018,
+    "motion": 0.015,
+    "motion_speed": 1.4,
     "speed": 0.7,
     "backlit": 1.5,
     "transmission": 0.1,

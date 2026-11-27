@@ -492,3 +492,16 @@ fn coincident_vertices_share_one_normal_so_the_belly_does_not_split() {
     // the shared diagonal is in both triangles, so the weld had something to average
     assert!(seen.len() < b.rest.len());
 }
+
+#[test]
+fn glow_and_ripple_stay_off_unless_the_profile_sets_them_and_remaster_does_not() {
+    let bare = parse(&serde_json::json!({})).unwrap();
+    assert_eq!((bare.glow_strength, bare.line_width, bare.motion, bare.motion_speed), (0.0, 0.0, 0.0, 0.0));
+    let set = parse(&serde_json::json!({"glow_strength": 0.06, "line_width": 0.018, "motion": 0.015, "motion_speed": 1.4})).unwrap();
+    assert_eq!((set.glow_strength, set.line_width, set.motion, set.motion_speed), (0.06, 0.018, 0.015, 1.4));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods/remaster/data/render/look.json");
+    let look: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let remaster = parse(&look["sails"]).unwrap();
+    assert_eq!((remaster.glow_strength, remaster.line_width, remaster.motion, remaster.motion_speed), (0.0, 0.0, 0.0, 0.0));
+    assert!((remaster.billow - 0.035).abs() < 1e-6, "remaster's own billow is untouched");
+}

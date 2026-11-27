@@ -20,9 +20,11 @@ struct SailGlow {
     // y: phase, w: the sail's row in `sail_state`
     motion: vec4<f32>,
     pattern: vec4<f32>,
-    // z: pleats, w: pleat depth (mesh units)
+    // x: glow strength, y: line width, z: pleats, w: pleat depth (mesh units)
     fold: vec4<f32>,
     // x: the sail's size (mesh units), y: 1 when the buffer holds fold data
+    // z: travelling-ripple amplitude as a share of the size (0 unless the profile sets `motion`)
+    // w: radians of that ripple per second of the sail clock (0 unless `motion_speed` is set)
     shape: vec4<f32>,
 }
 
@@ -92,8 +94,16 @@ fn fold(p: vec3<f32>, rest_normal: vec3<f32>, local: u32) -> Folded {
     let w = 0.3 + 0.7 * wind;
     let belly = (0.65 + 0.25 * sin(1.1 * clock + phase) + 0.12 * sin(arg)) * w;
     let d_belly = w * 0.12 * cos(arg) * -k * vec3<f32>(0.6, 1.0, 0.0);
-    let billow = n * (amp * pin * belly);
-    let bent = tilted(rest_normal, amp * (belly * r1.xyz + pin * d_belly));
+    // Not retail: one slow wave along the cloth, on top of `belly`. `shape.z` is 0 unless the profile sets `motion`,
+    // and then this term is zero, so a profile that does not ask for it is unchanged. The same welded normal, and a
+    // sine, so the wave does not open a seam. Edges stay pinned (`pin` is 0 there). It eases out as the sail furls.
+    let travel = sail.shape.z * size * (1.0 - a);
+    let kr = 6.2831853 / size;
+    let rarg = phase + clock * sail.shape.w - kr * (p.y + 0.6 * p.x);
+    let rs = sin(rarg);
+    let rc = cos(rarg);
+    let billow = n * (pin * (amp * belly + travel * rs));
+    let bent = tilted(rest_normal, amp * (belly * r1.xyz + pin * d_belly) + travel * (rs * r1.xyz + pin * rc * (-kr) * vec3<f32>(0.6, 1.0, 0.0)));
 
     if r1.w > 0.5 {
         // sails.rs `fanned`: the point swings about its fan's pivot onto the closing line, the pivot slides onto the mast and

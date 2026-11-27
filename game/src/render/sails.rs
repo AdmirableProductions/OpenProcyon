@@ -46,6 +46,14 @@ pub struct Sails {
     pub wave: f32,
     /// Not retail: how far a crest slides the honeycomb, in cells.
     pub distort: f32,
+    /// Not retail: additive glow on the honeycomb edges. 0 unless the profile sets `glow_strength`.
+    pub glow_strength: f32,
+    /// Not retail: width of that edge, in cell units (0 on the edge, 0.5 at the centre). 0 unless the profile sets `line_width`.
+    pub line_width: f32,
+    /// Not retail: travelling ripple as a share of the sail's size. 0 unless the profile sets `motion`.
+    pub motion: f32,
+    /// Not retail: how fast that ripple advances, in radians per second of the sail clock. 0 unless the profile sets `motion_speed`.
+    pub motion_speed: f32,
     /// How fast the sail's clock runs at full speed.
     pub speed: f32,
     /// Pattern cells across the sail's longer side; the shader gets cells per UV unit, kept regular however the texture is
@@ -123,6 +131,10 @@ pub fn parse(s: &Value) -> Option<Sails> {
         colors: s["colors"].as_object().into_iter().flatten().filter_map(|(k, c)| Some((k.clone(), rgb(c)?))).collect(),
         wave: num(&s["wave"], 5.0).clamp(0.5, 64.0),
         distort: num(&s["distort"], 0.4).clamp(0.0, 2.0),
+        glow_strength: num(&s["glow_strength"], 0.0).clamp(0.0, 2.0),
+        line_width: num(&s["line_width"], 0.0).clamp(0.0, 0.2),
+        motion: num(&s["motion"], 0.0).clamp(0.0, 0.15),
+        motion_speed: num(&s["motion_speed"], 0.0).clamp(0.0, 12.0),
         speed: num(&s["speed"], 0.6),
         cells: num(&s["cells"], 16.0),
         params,
@@ -187,9 +199,10 @@ pub struct SailGlowUniform {
     pub motion: Vec4,
     /// xy: pattern cells per UV unit along u and v. z: `wave` (cells between energy crests). w: `distort` (cells the honeycomb slides at a crest).
     pub pattern: Vec4,
-    /// For the engine's vertex stage (`sail_fold.wesl`): z pleats, w pleat depth (mesh units). A sail shader may ignore it.
+    /// x: `glow_strength`, y: `line_width`, z: pleats, w: pleat depth (mesh units). A sail shader may ignore it.
     pub fold: Vec4,
-    /// x: the sail's size (mesh units), y: 1 when `fold_data` holds the sail's fold data (else the mesh is drawn as it is)
+    /// x: the sail's size (mesh units), y: 1 when `fold_data` holds the sail's fold data (else the mesh is drawn as it is).
+    /// z: `motion` (a share of the size), w: `motion_speed`. Both stay 0 unless the profile sets them.
     pub shape: Vec4,
 }
 
@@ -336,7 +349,8 @@ pub(super) fn sails(
                     sun: Vec4::new(0.0, 0.0, 0.0, s.backlit),
                     motion: Vec4::new(0.0, phase, 0.0, row as f32),
                     pattern: cells.extend(s.wave).extend(s.distort),
-                    ..default()
+                    fold: Vec4::new(s.glow_strength, s.line_width, 0.0, 0.0),
+                    shape: Vec4::new(0.0, 0.0, s.motion, s.motion_speed),
                 },
                 frame: default(),
                 fold: buffers.add(ShaderBuffer::new(vec![Vec4::ZERO], RenderAssetUsages::RENDER_WORLD)),
@@ -370,7 +384,7 @@ pub(super) fn sails(
                 .collect(),
             _ => vec![],
         };
-        if (s.billow > 0.0 || s.furl > 0.0)
+        if (s.billow > 0.0 || s.furl > 0.0 || s.motion > 0.0)
             && let Some((fine, billow)) = meshes.get(&mesh.0).and_then(|m| subdivide(m, fan, &mast))
         {
             // the fold data goes to the GPU once; the bounds hold the sail open, bellied and shut, so culling never cuts it off
@@ -378,8 +392,8 @@ pub(super) fn sails(
             let bounds = fold_bounds(&billow, s);
             if let Some(mut m) = sail_mats.get_mut(&handle) {
                 m.extension.fold = buffers.add(ShaderBuffer::new(data, RenderAssetUsages::RENDER_WORLD));
-                m.extension.u.shape = Vec4::new(billow.size, 1.0, 0.0, 0.0);
-                m.extension.u.fold = Vec4::new(0.0, 0.0, billow.pleats, billow.depth * billow.size);
+                m.extension.u.shape = Vec4::new(billow.size, 1.0, s.motion, s.motion_speed);
+                m.extension.u.fold = Vec4::new(s.glow_strength, s.line_width, billow.pleats, billow.depth * billow.size);
             }
             (sail.size, sail.pleats, sail.depth) = (billow.size, billow.pleats, billow.depth);
             // the cut already shares one normal across coincident vertices, so the belly does not split a seam
@@ -454,7 +468,7 @@ fn fold_data(b: &Billow, tris: &[[usize; 3]]) -> Vec<Vec4> {
 
 /// Bounds holding the sail in every shape it takes: at rest, bellied out as far as it goes either way, and shut.
 fn fold_bounds(b: &Billow, s: &Sails) -> Aabb {
-    let bulge = s.billow * b.size * BELLY_MAX;
+    let bulge = s.billow * b.size * BELLY_MAX + s.motion * b.size;
     let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
     for i in 0..b.rest.len() {
         let shut = match b.fan.get(i).copied().flatten() {
@@ -910,6 +924,7 @@ fn sail_motion(
         if !billow_on {
             cloth.billow = 0.0;
             cloth.speed = 0.0;
+            cloth.motion = 0.0;
         }
         if !furl_on {
             cloth.furl = 0.0;
@@ -952,11 +967,14 @@ fn sail_energy(
     }
     let Some(s) = &look.sails else { return };
     let energy = compare.sail(super::compare::SailPart::Energy);
+    let billow_on = compare.sail(super::compare::SailPart::Billow);
     for (name, parked, sail) in &sails {
         let Some(mut m) = mats.get_mut(&parked.styled) else { continue };
         let race = sail.ship.and_then(|e| ships.get(e).ok()).and_then(|sh| lib.as_ref().map(|l| l.classes[sh.class].race.as_str()));
         m.extension.u.color = if !energy || s.is_plain(name) { Vec4::ZERO } else { s.glow_for(race).extend(0.0) };
         m.extension.u.params = if energy { s.params } else { Vec4::ZERO };
+        m.extension.u.fold.x = if !energy || s.is_plain(name) { 0.0 } else { s.glow_strength };
+        m.extension.u.shape.z = if billow_on { s.motion } else { 0.0 };
     }
 }
 

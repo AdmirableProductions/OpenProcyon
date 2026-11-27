@@ -907,3 +907,27 @@ fn a_travel_ripple_only_lifts_the_cloth_outward() {
         }
     }
 }
+
+#[test]
+fn enhanced_keeps_the_classic_sail_shape_and_only_adds_the_glow() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods/tpbap_enhanced/data/render/look.json");
+    let look: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let s = parse(&look["sails"]).unwrap();
+    assert_eq!((s.billow, s.furl, s.motion), (0.0, 0.0, 0.0), "no billow, fold or ripple: the sail is never cut or moved");
+    assert!(s.fan.is_none() && s.furl_start.is_none() && s.furl_full.is_none());
+    assert!(!(s.billow > 0.0 || s.furl > 0.0 || s.motion > 0.0), "the engine keeps the retail mesh, as with Enhanced off");
+    assert!((s.glow_strength - 0.08).abs() < 1e-6 && (s.glow_vary - 0.25).abs() < 1e-6, "the energy glow stays");
+    assert_eq!(s.colors.len(), 3, "faction tints stay");
+    // Even on a cut sail, Enhanced's values move no vertex at any fold, phase or clock.
+    let (_, b) = subdivide(&quad(10.0, 10.0), None, &[]).unwrap();
+    let mut worst = 0.0f32;
+    for furl in [0.0, 0.4, 0.9, 1.0] {
+        for (phase, clock) in [(0.0, 0.0), (1.2, 3.5), (2.7, 9.0)] {
+            for i in 0..b.rest.len() {
+                worst = worst.max(fold_like_shader(&b, i, &s, 1.0, clock, phase, furl).distance(b.rest[i]));
+            }
+        }
+    }
+    eprintln!("enhanced worst sail displacement: {worst:.6}");
+    assert!(worst < 1e-6, "Enhanced displaces the sail by {worst}");
+}

@@ -1105,26 +1105,16 @@
     "wave": 5.0,
     "distort": 0.0,
     "glow_strength": 0.08,
-      "glow_vary": 0.25,
+    "glow_vary": 0.25,
     "line_width": 0.018,
-    "motion": 0.015,
-    "motion_speed": 1.4,
+    "motion": 0.0,
+    "motion_speed": 0.0,
     "speed": 0.7,
     "backlit": 1.5,
     "transmission": 0.1,
-    "billow": 0.03,
-    "furl": 0.9,
-    "fold_seconds": 3.0,
-    "furl_start": 0.12,
-    "furl_full": 0.95,
-    "fan": {
-      "races": [
-        "Navy"
-      ],
-      "pleats": 7,
-      "depth": 0.016,
-      "close_start": 0.65
-    },
+    "billow": 0.0,
+    "furl": 0.0,
+    "fan": null,
     "opaque": true,
     "plain": [
       "dmg sail",

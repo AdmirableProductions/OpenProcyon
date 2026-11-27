@@ -532,15 +532,37 @@ fn uv_world_scale(mesh: &Mesh) -> Option<Vec2> {
 /// Vertices that land on the same point (a sail's wedges do, without sharing the index) take one averaged normal.
 fn smooth_coincident(pos: &[Vec3], nor: &mut [Vec3]) {
     let mut acc: std::collections::HashMap<[i64; 3], Vec3> = std::collections::HashMap::new();
-    let key = |p: Vec3| p.to_array().map(|c| (c * 1000.0).round() as i64);
     for (p, n) in pos.iter().zip(nor.iter()) {
-        *acc.entry(key(*p)).or_default() += *n;
+        *acc.entry(coincident_key(*p)).or_default() += *n;
     }
     for (p, n) in pos.iter().zip(nor.iter_mut()) {
-        let s = acc[&key(*p)];
+        let s = acc[&coincident_key(*p)];
         if s.length_squared() > 1e-8 {
             *n = s.normalize();
         }
+    }
+}
+
+/// A millimetre grid: close enough to catch a retail wedge seam, coarse enough that a cut edge stays distinct.
+fn coincident_key(p: Vec3) -> [i64; 3] {
+    p.to_array().map(|c| (c * 1000.0).round() as i64)
+}
+
+/// Vertices that land on the same point also take one position and one pin. Each wedge has its own UV island, so the
+/// UV pin at a shared rib can differ from one side to the other; the belly would then push only one side and open a
+/// hole. Averaging both, and snapping the rest points together, keeps the cloth a single sheet. Two fans that touch
+/// stay two: this only unifies copies of one point, not the fold they follow.
+fn weld_coincident(pos: &mut [Vec3], pin: &mut [f32]) {
+    let mut acc: std::collections::HashMap<[i64; 3], (Vec3, f32, u32)> = std::collections::HashMap::new();
+    for (p, s) in pos.iter().zip(pin.iter()) {
+        let e = acc.entry(coincident_key(*p)).or_insert((Vec3::ZERO, 0.0, 0));
+        *e = (e.0 + *p, e.1 + *s, e.2 + 1);
+    }
+    for (p, s) in pos.iter_mut().zip(pin.iter_mut()) {
+        let (sum_p, sum_s, n) = acc[&coincident_key(*p)];
+        let n = n as f32;
+        *p = sum_p / n;
+        *s = sum_s / n;
     }
 }
 
@@ -595,9 +617,11 @@ fn subdivide(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Bil
         }
     }
     let mut fine = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
-    // Wedges of a retail sail meet at coincident vertices they do not share. One normal there, so the belly
-    // (which moves along it) stays continuous and the seam does not open into a dark slit.
+    // Wedges of a retail sail meet at coincident vertices they do not share. One normal, one position and one pin
+    // there, so the belly (which moves along the normal, scaled by pin from each wedge's UV) and the fan close stay
+    // continuous and the seam does not open into a hole.
     smooth_coincident(&out_p, &mut out_n);
+    weld_coincident(&mut out_p, &mut pin);
     fine.insert_attribute(Mesh::ATTRIBUTE_POSITION, out_p.iter().map(|v| v.to_array()).collect::<Vec<_>>());
     fine.insert_attribute(Mesh::ATTRIBUTE_NORMAL, out_n.iter().map(|v| v.to_array()).collect::<Vec<_>>());
     fine.insert_attribute(Mesh::ATTRIBUTE_UV_0, out_uv);

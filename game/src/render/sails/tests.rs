@@ -494,6 +494,73 @@ fn coincident_vertices_share_one_normal_so_the_belly_does_not_split() {
     assert!(seen.len() < b.rest.len());
 }
 
+/// A half-disc fan cut into wedges that share only positions, not indices, each with its own UV island, as a retail Navy sail is.
+fn split_wedge_fan(wedges: usize) -> Mesh {
+    let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    let mut pos = vec![];
+    let mut nor = vec![];
+    let mut uv = vec![];
+    let mut idx = vec![];
+    let rib = |k: usize| {
+        let a = std::f32::consts::PI * k as f32 / wedges as f32;
+        [10.0 * a.cos(), 10.0 * a.sin(), 0.0]
+    };
+    for k in 0..wedges {
+        let base = pos.len() as u32;
+        pos.extend([[0.0, 0.0, 0.0], rib(k), rib(k + 1)]);
+        nor.extend([[0.0, 0.0, 1.0]; 3]);
+        // One side of a shared rib sits on a UV edge (pin 0), the other in the island's interior, so an un-welded
+        // pin would belly only one side and open a hole.
+        uv.extend([[0.0, 0.0], [0.3, 0.4], [1.0, 0.0]]);
+        idx.extend([base, base + 1, base + 2]);
+    }
+    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+    m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
+    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    m.insert_indices(Indices::U32(idx));
+    m
+}
+
+fn displaced(b: &Billow, i: usize, billow: f32, furl: f32, close_start: f32) -> Vec3 {
+    let f = furl * furl * (3.0 - 2.0 * furl);
+    let a = 0.9 * f;
+    let amp = billow * b.size * (1.0 - f);
+    let extra = b.normal[i] * (b.pin[i] * amp * belly(b.rest[i], b.size, 0.3, 2.0, 1.0));
+    match b.fan.get(i).copied().flatten() {
+        Some(p) => fanned(&p, fan_amount(a, close_start, 0.9), b.pleats, b.depth * b.size) + extra,
+        None => furled(b.rest[i] + extra, b.top[i], a),
+    }
+}
+
+#[test]
+fn coincident_wedge_seams_stay_closed_when_the_cloth_bellies_and_the_fan_shuts() {
+    let fan = Fan { matching: vec![], races: vec![], pleats: 7.0, depth: 0.016, close_start: 0.65 };
+    let (_, b) = subdivide(&split_wedge_fan(16), Some(&fan), &[]).unwrap();
+    assert!(b.fan.iter().any(Option::is_some), "the wedges join at the hub into one fan");
+    let key = |p: Vec3| p.to_array().map(|c| (c * 1000.0).round() as i64);
+    let mut pin_at: std::collections::HashMap<[i64; 3], f32> = std::collections::HashMap::new();
+    for (rest, pin) in b.rest.iter().zip(&b.pin) {
+        match pin_at.get(&key(*rest)) {
+            Some(prev) => assert!((prev - pin).abs() < 1e-5, "pin splits at {rest}: {prev} vs {pin}"),
+            None => {
+                pin_at.insert(key(*rest), *pin);
+            }
+        }
+    }
+    for (billow, furl, close, label) in [(0.03, 0.0, 0.65, "open and bellying"), (0.03, 0.5, 0.65, "mid-fold"), (0.03, 1.0, 0.65, "gathered")] {
+        let mut seen: std::collections::HashMap<[i64; 3], Vec3> = std::collections::HashMap::new();
+        for i in 0..b.rest.len() {
+            let q = displaced(&b, i, billow, furl, close);
+            match seen.get(&key(b.rest[i])) {
+                Some(prev) => assert!(prev.abs_diff_eq(q, 1e-4), "{label}: a wedge seam opens at {} -> {prev} vs {q}", b.rest[i]),
+                None => {
+                    seen.insert(key(b.rest[i]), q);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn glow_and_ripple_stay_off_unless_the_profile_sets_them_and_remaster_does_not() {
     let bare = parse(&serde_json::json!({})).unwrap();

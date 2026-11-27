@@ -169,11 +169,12 @@ fn park<M: Material>(
     block: &str,
     compare: &Compare,
     cloaks: &Query<&crate::cloak::Cloak>,
+    table: &crate::alliance::Hostility,
     commands: &mut Commands,
     meshes: &Query<(Entity, &Restyled<M>, Has<MeshMaterial3d<M>>)>,
 ) {
     for (e, parked, styled) in meshes {
-        let faded = parked.ship.and_then(|s| cloaks.get(s).ok()).is_some_and(|c| c.alpha_for(crate::Side::Player) < 1.0);
+        let faded = parked.ship.and_then(|s| cloaks.get(s).ok()).is_some_and(|c| c.alpha_for(crate::Side::Player, table) < 1.0);
         let want = compare.allows(block) && !faded;
         if want && !styled {
             super::kit::swap::<StandardMaterial, M>(commands, e, parked.styled.clone());
@@ -186,28 +187,31 @@ fn park<M: Material>(
 pub(super) fn park_sails(
     compare: Res<Compare>,
     cloaks: Query<&crate::cloak::Cloak>,
+    table: crate::alliance::Hostility,
     mut commands: Commands,
     meshes: Query<(Entity, &Restyled<super::sails::SailMaterial>, Has<MeshMaterial3d<super::sails::SailMaterial>>)>,
 ) {
-    park("sails", &compare, &cloaks, &mut commands, &meshes);
+    park("sails", &compare, &cloaks, &table, &mut commands, &meshes);
 }
 
 pub(super) fn park_surfaces(
     compare: Res<Compare>,
     cloaks: Query<&crate::cloak::Cloak>,
+    table: crate::alliance::Hostility,
     mut commands: Commands,
     meshes: Query<(Entity, &Restyled<super::surfaces::SurfaceMaterial>, Has<MeshMaterial3d<super::surfaces::SurfaceMaterial>>)>,
 ) {
-    park("surfaces", &compare, &cloaks, &mut commands, &meshes);
+    park("surfaces", &compare, &cloaks, &table, &mut commands, &meshes);
 }
 
 pub(super) fn park_rules(
     compare: Res<Compare>,
     cloaks: Query<&crate::cloak::Cloak>,
+    table: crate::alliance::Hostility,
     mut commands: Commands,
     meshes: Query<(Entity, &Restyled<super::rules::RuleMaterial>, Has<MeshMaterial3d<super::rules::RuleMaterial>>)>,
 ) {
-    park("materials", &compare, &cloaks, &mut commands, &meshes);
+    park("materials", &compare, &cloaks, &table, &mut commands, &meshes);
 }
 
 /// Not retail: the sail mesh `sails` cut finer, put back while the sails block is off (the master) and the cut mesh put on again after.

@@ -36,6 +36,9 @@ pub struct Engines {
     /// Plume length and radius at full thrust, as shares of the ship's length.
     pub length: f32,
     pub width: f32,
+    /// Not retail: world units of plume at full thrust per unit of the exhaust effect's velocity length. 0 ignores the effect,
+    /// so every engine on a hull is `length` of the ship's length. A longer effect then trails at least this far; a shorter one does not grow.
+    pub reach: f32,
     /// The cones drawn per engine, each a share of that size; `inner` tells the shader which is the core.
     pub layers: Vec<Layer>,
     pub brightness: f32,
@@ -73,6 +76,7 @@ pub fn parse_engines(v: &Value) -> Option<Engines> {
         core: rgb(&v["core"]).unwrap_or(Vec3::new(1.0, 0.95, 0.85)),
         length: num(&v["length"], 0.45),
         width: num(&v["width"], 0.05),
+        reach: num(&v["reach"], 0.0).max(0.0),
         layers: match v["layers"].as_array() {
             Some(a) => a.iter().map(|l| Layer { inner: l["inner"].as_bool().unwrap_or(false), width: num(&l["width"], 1.0), length: num(&l["length"], 1.0) }).collect(),
             None => vec![Layer { inner: false, width: 1.0, length: 1.0 }, Layer { inner: true, width: 0.42, length: 0.5 }],
@@ -242,10 +246,17 @@ fn plume_mesh() -> Mesh {
     m
 }
 
+/// Not retail: full-thrust plume length. `reach` 0 keeps every engine at `share` of the ship's length. A positive `reach`
+/// lets a longer exhaust effect trail further; a shorter one stays at the ship's share, so an engine that already matches is not stretched.
+fn plume_length(ship: f32, share: f32, reach: f32, velocity: f32, layer: f32) -> f32 {
+    (ship * share).max(velocity * reach.max(0.0)) * layer
+}
+
 fn plumes(
     mut commands: Commands,
     look: Res<Look>,
     lib: Option<Res<crate::combat::Library>>,
+    fx: Option<Res<crate::fx::FxLib>>,
     new: Query<(Entity, &crate::combat::Engine, &ChildOf, &Transform), Added<crate::combat::Engine>>,
     ships: Query<&crate::Ship>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -260,6 +271,7 @@ fn plumes(
         }
         let class = &lib.classes[ship.class];
         let edge = e.colors.get(&class.race).copied().unwrap_or(e.default);
+        let velocity = fx.as_ref().map(|lib| lib.velocity_length(exhaust.effect())).unwrap_or(0.0);
         let seed = (engine.index().index() as f32 * 0.618).fract() * 10.0;
         let mesh = mesh.get_or_insert_with(|| meshes.add(plume_mesh())).clone();
         for &Layer { inner, width: w, length: l } in &e.layers {
@@ -275,7 +287,7 @@ fn plumes(
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material),
                 Transform { rotation: local.rotation.inverse(), scale: Vec3::ZERO, ..default() },
-                Plume { length: class.length * e.length * l, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0 },
+                Plume { length: plume_length(class.length, e.length, e.reach, velocity, l), width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0 },
                 NotShadowCaster,
                 super::compare::FrameGated { block: "engines", when_on: None },
             );
@@ -471,7 +483,8 @@ mod tests {
     fn plume_profile_parses_with_defaults_and_faction_colours() {
         let e = parse_engines(&serde_json::json!({"colors": {"Navy": [0.3, 0.6, 1.0]}, "particles": 0.3})).unwrap();
         assert_eq!(e.colors.get("Navy"), Some(&Vec3::new(0.3, 0.6, 1.0)));
-        assert_eq!((e.particles, e.length, e.layers.len()), (0.3, 0.45, 2));
+        assert_eq!((e.particles, e.length, e.layers.len(), e.reach), (0.3, 0.45, 2, 0.0));
+        assert_eq!(parse_engines(&serde_json::json!({"reach": 1.2})).map(|e| e.reach), Some(1.2));
         let one = parse_engines(&serde_json::json!({"layers": [{"width": 0.5}]})).unwrap();
         assert_eq!(one.layers, [Layer { inner: false, width: 0.5, length: 1.0 }]);
         assert!(parse_engines(&Value::Null).is_none() && parse_wakes(&Value::Null).is_none());
@@ -517,6 +530,17 @@ mod tests {
         set_length(&mut app.world_mut().resource_mut::<Assets<WakeMaterial>>(), &h, 3.5);
         assert_eq!(modified(&mut app), 1);
         assert_eq!(app.world().resource::<Assets<WakeMaterial>>().get(&h).unwrap().extension.u.params.x, 3.5);
+    }
+
+    #[test]
+    fn a_longer_exhaust_effect_lengthens_its_plume_and_a_shorter_one_does_not() {
+        let ship = 31.0;
+        let share = 0.36;
+        let hull = ship * share;
+        assert_eq!(plume_length(ship, share, 0.0, 16.0, 1.0), hull, "reach 0: the effect's own length is ignored");
+        assert_eq!(plume_length(ship, share, 1.2, 8.0, 1.0), hull, "a short effect stays at the ship's share");
+        assert!((plume_length(ship, share, 1.2, 16.0, 1.0) - 19.2).abs() < 1e-4, "a long effect trails at least reach times its velocity length");
+        assert!((plume_length(ship, share, 1.2, 16.0, 0.5) - 9.6).abs() < 1e-4, "a layer keeps its share of that length");
     }
 
     #[test]

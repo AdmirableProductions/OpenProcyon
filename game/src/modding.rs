@@ -4,6 +4,9 @@
 //! a JSON with `"extends": "Ship_Navy_Cutter"` is deep-merged over the same file of that base ship/map, so a new ship is a few lines.
 //! Not retail: a mod's `textures/<retail texture name>.png` swaps that texture in every model of the overlay that uses it; only those
 //! models are rewritten (`retexture_models`), the rest stay links.
+//! Not retail: `data/render/look.json` with `"layer": true` is deep-merged over a profile already in the overlay, or placed whole if
+//! none is; without that flag the file still replaces as a whole. `mod.json` `"after": ["id"]` loads this mod after that id when both
+//! are in the launch; a missing or switched-off id is ignored, with no warning.
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -80,17 +83,48 @@ pub const ONLY_MOD: &str = "--only-mod";
 
 /// The mods of this launch: `(installed mods to check `requires` against, mod folders to overlay in order)`. Normally the switched-on
 /// installed mods (their `mods.json` order) and then the `--mod` folders; with `--only-mod` the installed list is dropped and only the
-/// `--mod` folders remain. Pure: it never reads or writes `mods.json`, which belongs to the player. `--only-mod` without a `--mod`
-/// is an error (a mistyped launch must not quietly run the bare game).
+/// `--mod` folders remain. Not retail: [`order_after`] then reorders that list. Pure: it never reads or writes `mods.json`, which belongs
+/// to the player. `--only-mod` without a `--mod` is an error (a mistyped launch must not quietly run the bare game).
 pub fn pick_mods(args: &[String], installed: Vec<Installed>, folders: Vec<PathBuf>) -> Result<(Vec<Installed>, Vec<PathBuf>), String> {
     if !args.iter().skip(1).any(|a| a == ONLY_MOD) {
         let dirs = installed.iter().filter(|m| m.enabled).map(|m| m.dir.clone()).chain(folders).collect();
-        return Ok((installed, dirs));
+        return Ok((installed, order_after(dirs)));
     }
     if folders.is_empty() {
         return Err(format!("{ONLY_MOD} needs at least one --mod <folder>"));
     }
-    Ok((vec![], folders))
+    Ok((vec![], order_after(folders)))
+}
+
+/// Not retail: the `id` and `"after"` list from a folder's `mod.json` (`id` defaults to the folder name; a missing or unreadable file
+/// counts as no `after`).
+fn folder_id_after(dir: &Path) -> (String, Vec<String>) {
+    let meta: ModJson = read(&dir.join("mod.json")).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    let id = meta.id.filter(|s| !s.is_empty()).unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    (id, meta.after.unwrap_or_default())
+}
+
+/// Not retail: a stable reorder of this launch's mod folders so a mod whose `mod.json` lists `"after": ["id"]` comes after that id when
+/// the named mod is also in `dirs`. Ids that are missing or not in this list are ignored, with no warning. A cycle keeps the remaining
+/// folders in their original order.
+pub fn order_after(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    let entries: Vec<(String, PathBuf, Vec<String>)> = dirs
+        .into_iter()
+        .map(|dir| {
+            let (id, after) = folder_id_after(&dir);
+            (id, dir, after)
+        })
+        .collect();
+    let mut remaining: Vec<usize> = (0..entries.len()).collect();
+    let mut out = Vec::with_capacity(entries.len());
+    while !remaining.is_empty() {
+        let Some(pos) = remaining.iter().position(|&i| entries[i].2.iter().all(|dep| !remaining.iter().any(|&j| entries[j].0 == *dep))) else {
+            out.extend(remaining.iter().map(|&i| entries[i].1.clone()));
+            break;
+        };
+        out.push(entries[remaining.remove(pos)].1.clone());
+    }
+    out
 }
 
 /// Records this launch's mod folders (switched-on installed mods, then `--mod` folders, in overlay order). Set once, at startup.
@@ -324,6 +358,10 @@ pub struct ModJson {
     /// Ids of mods this one needs. A missing or switched-off one logs a warning naming both; the mod still loads.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub requires: Option<Vec<String>>,
+    /// Not retail: ids of mods this one should load after when they are also in this launch (`["remaster"]`). A named id that is not
+    /// enabled, or not installed, is ignored; no warning.
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub after: Option<Vec<String>>,
 }
 
 /// `x.y.z` (missing parts are 0, a leading `v` and anything after `-` or `+` are ignored) as numbers; `None` when it is not a version.
@@ -364,6 +402,8 @@ pub struct Installed {
     pub game_version: String,
     /// `mod.json` `requires`: ids of the mods this one needs.
     pub requires: Vec<String>,
+    /// Not retail: `mod.json` `after`: ids this one should load after when they are also enabled.
+    pub after: Vec<String>,
 }
 
 impl Installed {
@@ -432,6 +472,7 @@ pub fn installed_in(user: &Path, bundled: Option<&Path>) -> Vec<Installed> {
                 format: meta.format.unwrap_or(MOD_FORMAT),
                 game_version: text(&meta.game_version),
                 requires: meta.requires.clone().unwrap_or_default(),
+                after: meta.after.clone().unwrap_or_default(),
             });
         }
     }
@@ -791,20 +832,38 @@ pub enum MergeRule {
     Merged,
     /// A `.json` file with `"extends"`: merged over its parent ([`extends_parent`]), then `set` pointers; `extends` and `set` dropped.
     Extends,
+    /// Not retail: `data/render/look.json` with `"layer": true`: deep-merged over a profile already in the overlay, or placed whole if none.
+    Layered,
     /// `textures/<retail texture name>.png`: swapped into every model that uses that texture, not placed as a file.
     Texture,
     /// Anything else: the file replaces the one below it whole.
     Replaced,
 }
 
+/// True when `rel` is the render profile and `doc` opts in to layering (`"layer": true`).
+fn wants_layer(rel: &str, doc: Option<&Value>) -> bool {
+    rel == crate::render::PROFILE && doc.is_some_and(|v| v.get("layer") == Some(&Value::Bool(true)))
+}
+
+/// A copy of `v` without the `"layer"` flag, so the overlay file the game reads is a plain profile.
+fn without_layer(v: &Value) -> Value {
+    let mut v = v.clone();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("layer");
+    }
+    v
+}
+
 /// The rule for the mod file `rel` (relative to the mod folder, `/` separators). `doc` is the file's JSON when it is a `.json` file
-/// (whether it holds `"extends"` decides between [`MergeRule::Extends`] and [`MergeRule::Replaced`]); `None` reads as no `extends`.
+/// (whether it holds `"extends"` or `"layer"` decides the rule); `None` reads as no `extends` and no layer.
 /// The same decision the overlay makes when it lays the file down.
 pub fn merge_rule(rel: &str, doc: Option<&Value>) -> MergeRule {
     if rel == "mod.json" {
         MergeRule::Meta
     } else if MERGED.contains(&rel) {
         MergeRule::Merged
+    } else if wants_layer(rel, doc) {
+        MergeRule::Layered
     } else if rel.ends_with(".json") && doc.is_some_and(|v| v.get("extends").is_some()) {
         MergeRule::Extends
     } else if texture_override(Path::new(rel)).is_some() {
@@ -853,6 +912,22 @@ fn apply_file(name: &str, from: &Path, to: &Path, base: &Path, doc: Option<&Valu
         merge(&mut b, doc.unwrap_or(&Value::Null));
         return write(&b).map(|()| Applied::Merged);
     }
+    // Not retail: a layered look merges over a profile already in the overlay; with none, this file is the profile.
+    if wants_layer(name, doc) {
+        let over = without_layer(doc.unwrap_or(&Value::Null));
+        if to.exists() {
+            let mut b = crate::data::load_as::<Value>(to, None).map_err(|e| e.to_string())?;
+            if !b.is_object() {
+                b = Value::Object(Default::default());
+            }
+            merge(&mut b, &over);
+            if let Some(o) = b.as_object_mut() {
+                o.remove("layer");
+            }
+            return write(&b).map(|()| Applied::Merged);
+        }
+        return write(&over).map(|()| Applied::Placed);
+    }
     if let (true, Some(v)) = (name.ends_with(".json"), doc.filter(|v| v.get("extends").is_some())) {
         let parent = v["extends"].as_str().unwrap_or_default();
         // The overlay's root is `to` minus `name`; the parent is found there (`extends_parent` has the rule).
@@ -896,6 +971,11 @@ mod tests {
         assert_eq!(merge_rule("textures/Hull_Planks.PNG", None), MergeRule::Texture);
         assert_eq!(merge_rule("textures/surface/x.png", None), MergeRule::Replaced);
         assert_eq!(merge_rule("ships/S/model.glb", None), MergeRule::Replaced);
+        let layered = serde_json::json!({"layer": true, "sails": {}});
+        assert_eq!(merge_rule(crate::render::PROFILE, Some(&layered)), MergeRule::Layered);
+        assert_eq!(merge_rule(crate::render::PROFILE, Some(&serde_json::json!({"sails": {}}))), MergeRule::Replaced, "without the flag, a look still replaces");
+        assert_eq!(merge_rule(crate::render::PROFILE, Some(&serde_json::json!({"layer": false}))), MergeRule::Replaced);
+        assert_eq!(merge_rule("data/hud/theme.json", Some(&layered)), MergeRule::Replaced, "layer is only the render profile");
         for m in MERGED {
             assert_eq!(merge_rule(m, None), MergeRule::Merged, "{m}");
         }
@@ -910,11 +990,11 @@ mod tests {
     #[test]
     fn mod_json_new_keys_default_and_read_leniently() {
         let none: ModJson = serde_json::from_str("{}").unwrap();
-        assert_eq!((none.format, none.game_version, none.requires), (None, None, None));
-        let all: ModJson = serde_json::from_str(r#"{"$schema": "x", "format": 1, "game_version": "0.2.0", "requires": ["a", "b"], "future": 1}"#).unwrap();
-        assert_eq!((all.format, all.game_version.as_deref(), all.requires), (Some(1), Some("0.2.0"), Some(vec!["a".into(), "b".into()])));
-        let wrong: ModJson = serde_json::from_str(r#"{"format": "one", "game_version": 2, "requires": "a", "name": 5}"#).unwrap();
-        assert_eq!((wrong.format, wrong.game_version, wrong.requires, wrong.name), (None, None, None, None), "wrong types count as absent");
+        assert_eq!((none.format, none.game_version, none.requires, none.after), (None, None, None, None));
+        let all: ModJson = serde_json::from_str(r#"{"$schema": "x", "format": 1, "game_version": "0.2.0", "requires": ["a", "b"], "after": ["remaster"], "future": 1}"#).unwrap();
+        assert_eq!((all.format, all.game_version.as_deref(), all.requires, all.after), (Some(1), Some("0.2.0"), Some(vec!["a".into(), "b".into()]), Some(vec!["remaster".into()])));
+        let wrong: ModJson = serde_json::from_str(r#"{"format": "one", "game_version": 2, "requires": "a", "after": "remaster", "name": 5}"#).unwrap();
+        assert_eq!((wrong.format, wrong.game_version, wrong.requires, wrong.after, wrong.name), (None, None, None, None, None), "wrong types count as absent");
         let dir = std::env::temp_dir().join(format!("procyon-modjson-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for (f, meta) in [("plain", "{}"), ("new", r#"{"format": 2, "game_version": "9.0.0", "requires": ["plain", "ghost"]}"#)] {
@@ -1112,6 +1192,122 @@ mod tests {
         assert!(profile.contains("\"sails\"") && profile.contains("\"compare\""), "ticked, the look replaces the profile");
         let (_shown, forced) = pick_mods(&args, installed, vec![look_mod.clone()]).unwrap();
         assert!(forced.iter().any(|d| d == &look_mod), "--mod turns a look on for that launch even when the tick is off");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_look_without_layer_still_replaces_the_whole_profile() {
+        let dir = std::env::temp_dir().join(format!("procyon-look-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let base = dir.join("base");
+        std::fs::create_dir_all(base.join("data")).unwrap();
+        let earlier = dir.join("earlier");
+        let later = dir.join("later");
+        std::fs::create_dir_all(earlier.join("data/render")).unwrap();
+        std::fs::create_dir_all(later.join("data/render")).unwrap();
+        std::fs::write(earlier.join("data/render/look.json"), r#"{"sails":{"billow":0.1},"engines":{"reach":1.2},"compare":{"master":"F1"}}"#).unwrap();
+        std::fs::write(later.join("data/render/look.json"), r#"{"sails":{"billow":0.2}}"#).unwrap();
+        let out = dir.join("overlay");
+        overlay_into(&base, &[earlier, later], &out).unwrap();
+        let look: Value = read(&out.join("data/render/look.json")).unwrap();
+        assert_eq!(look["sails"]["billow"], serde_json::json!(0.2));
+        assert!(look.get("engines").is_none() && look.get("compare").is_none(), "without layer, the later look replaces the whole file");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_layered_look_merges_over_an_earlier_profile_or_places_whole_when_alone() {
+        let dir = std::env::temp_dir().join(format!("procyon-look-layer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let base = dir.join("base");
+        std::fs::create_dir_all(base.join("data")).unwrap();
+        let layer = dir.join("layer");
+        std::fs::create_dir_all(layer.join("data/render")).unwrap();
+        std::fs::write(
+            layer.join("data/render/look.json"),
+            r#"{"layer":true,"sails":{"billow":0.03,"params":[0.3,0.55,0.004,0.06],"wave":5.0},"engines":{"reach":1.2},"surfaces":{"rules":[{"match":["wood"]}]}}"#,
+        )
+        .unwrap();
+        let alone = dir.join("alone");
+        overlay_into(&base, std::slice::from_ref(&layer), &alone).unwrap();
+        let look: Value = read(&alone.join("data/render/look.json")).unwrap();
+        assert!(look.get("layer").is_none(), "the layer flag is dropped from the overlay file");
+        assert_eq!(look["sails"]["billow"], serde_json::json!(0.03));
+        assert_eq!(look["engines"]["reach"], serde_json::json!(1.2));
+
+        let rem = dir.join("rem");
+        std::fs::create_dir_all(rem.join("data/render")).unwrap();
+        std::fs::write(
+            rem.join("data/render/look.json"),
+            r#"{"sails":{"billow":0.035,"wave":14.0,"line":0.04,"steady":0.015,"fill":0.15,"cells":16},"engines":{"length":0.45},"surfaces":{"rules":[1,2,3]}}"#,
+        )
+        .unwrap();
+        let both = dir.join("both");
+        overlay_into(&base, &[rem, layer], &both).unwrap();
+        let look: Value = read(&both.join("data/render/look.json")).unwrap();
+        assert!(look.get("layer").is_none());
+        assert_eq!(look["sails"]["billow"], serde_json::json!(0.03), "the layered look wins conflicting sail scalars");
+        assert_eq!(look["sails"]["wave"], serde_json::json!(5.0));
+        assert_eq!(look["sails"]["params"], serde_json::json!([0.3, 0.55, 0.004, 0.06]));
+        assert_eq!(look["sails"]["line"], serde_json::json!(0.04), "remaster-only aliases remain but unused once params is present");
+        assert_eq!(look["engines"]["reach"], serde_json::json!(1.2));
+        assert_eq!(look["engines"]["length"], serde_json::json!(0.45), "earlier keys the layered look does not set stay");
+        assert_eq!(look["surfaces"]["rules"], serde_json::json!([{"match": ["wood"]}]), "arrays in the layered look replace whole");
+        let parsed = crate::render::sails::parse(&look["sails"]).unwrap();
+        assert!((parsed.wave - 5.0).abs() < 1e-4, "params plus the layered wave: honeycomb spacing 5, not remaster's alias 14");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn enhanced_layers_on_remaster_and_keeps_its_sail_shader() {
+        let dir = std::env::temp_dir().join(format!("procyon-enh-layer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let base = dir.join("base");
+        std::fs::create_dir_all(base.join("data")).unwrap();
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let remaster = repo.join("mods/remaster");
+        let enhanced = repo.join("mods/tpbap_enhanced");
+        let out = dir.join("overlay");
+        overlay_into(&base, &[remaster, enhanced.clone()], &out).unwrap();
+        let look: Value = read(&out.join("data/render/look.json")).unwrap();
+        assert!(look.get("layer").is_none());
+        assert_eq!(look["compare"]["master"], "F1");
+        assert_eq!(look["engines"]["reach"], serde_json::json!(1.2));
+        assert_eq!(look["sails"]["billow"], serde_json::json!(0.03));
+        assert_eq!(look["sails"]["wave"], serde_json::json!(5.0));
+        assert_eq!(look["sails"]["params"], serde_json::json!([0.3, 0.55, 0.004, 0.06]));
+        assert_eq!(look["sails"]["line"], serde_json::json!(0.04));
+        assert_eq!(look["surfaces"]["rules"].as_array().map(Vec::len), Some(5), "enhanced surfaces.rules replaces remaster's list");
+        let parsed = crate::render::sails::parse(&look["sails"]).unwrap();
+        assert!((parsed.wave - 5.0).abs() < 1e-4, "remaster wave 14 does not leak into honeycomb spacing");
+        assert!((parsed.billow - 0.03).abs() < 1e-6);
+        assert_eq!(parsed.furl_start, Some(0.12));
+        let got = std::fs::read(out.join("shaders/sail.wesl")).unwrap();
+        let want = std::fs::read(enhanced.join("shaders/sail.wesl")).unwrap();
+        assert_eq!(got, want, "enhanced's sail shader wins when it loads after remaster");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn after_reorders_only_when_the_named_mod_is_also_in_the_launch() {
+        let dir = std::env::temp_dir().join(format!("procyon-after-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rem = dir.join("remaster");
+        let enh = dir.join("tpbap_enhanced");
+        let other = dir.join("other");
+        for (p, meta) in [(&rem, r#"{"id":"remaster"}"#), (&enh, r#"{"id":"tpbap_enhanced","after":["remaster"]}"#), (&other, r#"{"id":"other"}"#)] {
+            std::fs::create_dir_all(p).unwrap();
+            std::fs::write(p.join("mod.json"), meta).unwrap();
+        }
+        assert_eq!(order_after(vec![enh.clone(), rem.clone(), other.clone()]), [rem.clone(), enh.clone(), other.clone()], "enhanced listed first moves after remaster");
+        assert_eq!(order_after(vec![enh.clone(), other.clone()]), [enh.clone(), other.clone()], "remaster off: after is ignored, no warning");
+        assert_eq!(order_after(vec![rem.clone(), enh.clone()]), [rem.clone(), enh.clone()], "already in order stays");
+        let inst = |id: &str, enabled: bool, path: &std::path::Path| Installed { id: id.into(), enabled, dir: path.to_path_buf(), ..Installed::default() };
+        let args = vec!["game".to_string()];
+        let (_shown, dirs) = pick_mods(&args, vec![inst("tpbap_enhanced", true, &enh), inst("remaster", true, &rem)], vec![]).unwrap();
+        assert_eq!(dirs, [rem.clone(), enh.clone()], "pick_mods applies after among enabled mods");
+        let (_shown, dirs) = pick_mods(&args, vec![inst("tpbap_enhanced", true, &enh), inst("remaster", false, &rem)], vec![]).unwrap();
+        assert_eq!(dirs.as_slice(), std::slice::from_ref(&enh), "a switched-off remaster is not in the launch, so after does nothing");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

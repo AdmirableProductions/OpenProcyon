@@ -3,5 +3,6 @@
   "name": "Enhanced look",
   "version": "0.1",
   "category": "Visuals",
-  "description": "Not in the original game. An alternative to the Remaster look, not a layer on it. Tick this in Mods and leave Remaster unticked, then restart: a look replaces the whole profile, and the later enabled mod wins. Unticked, nothing here runs. Not retail: in a battle, F1 shows the base drawing and the other compare keys each toggle one piece. Those keys are not on the control screen."
+  "after": ["remaster"],
+  "description": "Not in the original game. Layers on the Remaster look when both are ticked, and is the full look when Remaster is off. Not retail: in a battle, F1 shows the base drawing and the other compare keys each toggle one piece. Those keys are not on the control screen."
 }

@@ -63,7 +63,7 @@ mod volnoise;
 /// The render profile's asset path.
 pub const PROFILE: &str = "data/render/look.json";
 /// Sky accents that content mods ship for skies of their own (`{"<sky>": {...sky keys...}}`, merged across mods): a mission mod
-/// cannot add to a graphics mod's `look.json`, which replaces as a whole file.
+/// cannot add to a graphics mod's `look.json`, which replaces as a whole file unless that file sets `"layer": true`.
 pub const SKIES: &str = "data/render/skies.json";
 
 /// Puts the mods' sky accents under the profile's `sky.skies`; the profile's own entry for a sky is merged over the mod's.

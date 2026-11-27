@@ -254,6 +254,7 @@ mod tests {
             format: 1,
             game_version: String::new(),
             requires: vec![],
+            after: vec![],
         }
     }
     #[test]

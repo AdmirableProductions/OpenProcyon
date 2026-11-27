@@ -1,4 +1,5 @@
 {
+  "layer": true,
   "camera": {
     "bloom": 0.09,
     "bloom_threshold": 1.0,

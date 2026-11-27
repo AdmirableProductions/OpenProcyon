@@ -207,6 +207,7 @@ pub struct SailGlowUniform {
     /// w: `backlit` (the sun's direction is the frame data's)
     pub sun: Vec4,
     /// x: Not retail: `fan.close_start` (0 = the fan close follows the fold amount, as before). y: a per-sail phase (radians).
+    /// z: the profile's `furl` (0 if none), so a delayed fan close and the travel ripple can finish at the fold's peak.
     /// w: the sail's row in `STATE`, which holds what moves (speed share, clock, bulge, fold)
     pub motion: Vec4,
     /// xy: pattern cells per UV unit along u and v. z: `wave` (cells between energy crests). w: `distort` (cells the honeycomb slides at a crest).
@@ -363,7 +364,7 @@ pub(super) fn sails(
                     color: if s.is_plain(name) { Vec4::ZERO } else { s.glow_for(race).extend(0.0) },
                     params: s.params,
                     sun: Vec4::new(0.0, 0.0, 0.0, s.backlit),
-                    motion: Vec4::new(fan.map_or(0.0, |f| f.close_start), phase, 0.0, row as f32),
+                    motion: Vec4::new(fan.map_or(0.0, |f| f.close_start), phase, s.furl, row as f32),
                     pattern: cells.extend(s.wave).extend(s.distort),
                     fold: Vec4::new(glow, s.line_width, 0.0, 0.0),
                     shape: Vec4::new(0.0, 0.0, s.motion, s.motion_speed),
@@ -487,7 +488,7 @@ fn fold_bounds(b: &Billow, s: &Sails) -> Aabb {
     let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
     for i in 0..b.rest.len() {
         let shut = match b.fan.get(i).copied().flatten() {
-            Some(p) => fanned(&p, fan_amount(s.furl, s.fan.as_ref().map_or(0.0, |f| f.close_start)), b.pleats, b.depth * b.size),
+            Some(p) => fanned(&p, fan_amount(s.furl, s.fan.as_ref().map_or(0.0, |f| f.close_start), s.furl), b.pleats, b.depth * b.size),
             None => furled(b.rest[i], b.top[i], s.furl),
         };
         for q in [b.rest[i] + b.normal[i] * bulge, b.rest[i] - b.normal[i] * bulge, shut] {
@@ -776,14 +777,18 @@ fn glow_strength_for(s: &Sails, index: u32) -> f32 {
     (s.glow_strength * (1.0 + s.glow_vary * signed)).max(0.0)
 }
 
-/// Not retail: the fan close amount for a fold `amount` (0 open .. 1 shut). `start` 0 keeps the close in step with the fold, as
-/// before. A positive start leaves the cloth un-folded as a fan until then, then eases the close to fully gathered.
-fn fan_amount(amount: f32, start: f32) -> f32 {
+/// Not retail: the fan close amount for a fold `amount` (0 open .. the profile's `furl`). `start` 0 keeps the close in step
+/// with the fold, as before. A positive start leaves the cloth un-folded as a fan until then, then eases the close so it
+/// finishes at `peak` (the profile's `furl`, or 1 when `peak` is 0). The fold amount itself never goes past `furl`, so ending
+/// the ease at 1 left a delayed close short of shut and put a dip in the gathered fan.
+fn fan_amount(amount: f32, start: f32, peak: f32) -> f32 {
     if start <= 1e-4 {
         amount
     } else {
-        let t = ((amount - start) / (1.0 - start).max(1e-3)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
+        let hi = if peak > 1e-4 { peak } else { 1.0 };
+        let lo = start.min(hi - 1e-3);
+        let t = ((amount - lo) / (hi - lo).max(1e-3)).clamp(0.0, 1.0);
+        hi * t * t * (3.0 - 2.0 * t)
     }
 }
 

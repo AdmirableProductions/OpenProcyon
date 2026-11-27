@@ -529,11 +529,13 @@ fn glow_vary_shifts_each_sail_stably_and_stays_off_by_default() {
 
 #[test]
 fn a_fan_close_start_leaves_the_cloth_open_until_that_fold() {
-    assert_eq!(super::fan_amount(0.5, 0.0), 0.5, "start 0: the close still follows the fold");
-    assert_eq!(super::fan_amount(0.5, 0.65), 0.0, "below the start, a delayed close stays open");
-    assert!((super::fan_amount(1.0, 0.65) - 1.0).abs() < 1e-6);
-    let mid = super::fan_amount(0.825, 0.65);
+    assert_eq!(super::fan_amount(0.5, 0.0, 1.0), 0.5, "start 0: the close still follows the fold");
+    assert_eq!(super::fan_amount(0.5, 0.65, 1.0), 0.0, "below the start, a delayed close stays open");
+    assert!((super::fan_amount(1.0, 0.65, 1.0) - 1.0).abs() < 1e-6);
+    let mid = super::fan_amount(0.825, 0.65, 1.0);
     assert!(mid > 0.4 && mid < 0.7, "halfway through the delayed close: {mid}");
+    assert!((super::fan_amount(0.9, 0.65, 0.9) - 0.9).abs() < 1e-6, "a delayed close finishes at the profile's furl");
+    assert_eq!(super::fan_amount(0.5, 0.65, 0.9), 0.0, "below the start, still open when the peak is the profile's furl");
     let f = parse(&serde_json::json!({"fan": {"races": ["Navy"], "close_start": 0.65}})).unwrap();
     assert_eq!(f.fan.as_ref().map(|fan| fan.close_start), Some(0.65));
 }

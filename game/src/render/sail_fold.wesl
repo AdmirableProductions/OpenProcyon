@@ -17,7 +17,8 @@ struct SailGlow {
     color: vec4<f32>,
     params: vec4<f32>,
     sun: vec4<f32>,
-    // x: `fan.close_start` (0 = close follows the fold amount). y: phase, w: the sail's row in `sail_state`
+    // x: `fan.close_start` (0 = close follows the fold amount). y: phase. z: the profile's `furl` (0 if none).
+    // w: the sail's row in `sail_state`
     motion: vec4<f32>,
     pattern: vec4<f32>,
     // x: glow strength, y: line width, z: pleats, w: pleat depth (mesh units)
@@ -96,8 +97,11 @@ fn fold(p: vec3<f32>, rest_normal: vec3<f32>, local: u32) -> Folded {
     let d_belly = w * 0.12 * cos(arg) * -k * vec3<f32>(0.6, 1.0, 0.0);
     // Not retail: one slow wave along the cloth, on top of `belly`. `shape.z` is 0 unless the profile sets `motion`,
     // and then this term is zero, so a profile that does not ask for it is unchanged. The same welded normal, and a
-    // sine, so the wave does not open a seam. Edges stay pinned (`pin` is 0 there). It eases out as the sail furls.
-    let travel = sail.shape.z * size * (1.0 - a);
+    // sine, so the wave does not open a seam. Edges stay pinned (`pin` is 0 there). It eases out as the sail furls,
+    // reaching zero at the profile's `furl` (`motion.z`), since `a` itself never goes past that share.
+    let peak = sail.motion.z;
+    let open = select(1.0 - a, 1.0 - a / peak, peak > 1e-4);
+    let travel = sail.shape.z * size * max(open, 0.0);
     let kr = 6.2831853 / size;
     let rarg = phase + clock * sail.shape.w - kr * (p.y + 0.6 * p.x);
     let rs = sin(rarg);
@@ -116,11 +120,14 @@ fn fold(p: vec3<f32>, rest_normal: vec3<f32>, local: u32) -> Folded {
         let rim = r0.w;
         let d = p - pivot;
         // Not retail: `motion.x` is `fan.close_start`. 0 keeps the close in step with `a`, as before (the same `fan_amount` as sails.rs).
+        // The ease ends at `motion.z` (the profile's `furl`), not 1, so a delayed close finishes when the fold does.
         let start = sail.motion.x;
         var fa = a;
         if start > 1e-4 {
-            let t = clamp((a - start) / max(1.0 - start, 1e-3), 0.0, 1.0);
-            fa = t * t * (3.0 - 2.0 * t);
+            let hi = select(1.0, peak, peak > 1e-4);
+            let lo = min(start, hi - 1e-3);
+            let t = clamp((a - lo) / max(hi - lo, 1e-3), 0.0, 1.0);
+            fa = hi * t * t * (3.0 - 2.0 * t);
         }
         let q = turn_part(fold_data[at + 3u], fa);
         let pleats = sail.fold.z;

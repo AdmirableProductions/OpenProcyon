@@ -48,6 +48,9 @@ pub struct Sails {
     pub distort: f32,
     /// Not retail: additive glow on the honeycomb edges. 0 unless the profile sets `glow_strength`.
     pub glow_strength: f32,
+    /// Not retail: how much each sail's energy strength may differ from `glow_strength`, as a share (0.25 is ±25%). 0 unless the
+    /// profile sets `glow_vary`. Stable per sail (from its entity index). Other looks that omit it are unchanged.
+    pub glow_vary: f32,
     /// Not retail: width of that edge, in cell units (0 on the edge, 0.5 at the centre). 0 unless the profile sets `line_width`.
     pub line_width: f32,
     /// Not retail: travelling ripple as a share of the sail's size. 0 unless the profile sets `motion`.
@@ -92,6 +95,10 @@ pub struct Fan {
     pub pleats: f32,
     /// How far the pleats wave out of the sail's plane, a share of the sail's size.
     pub depth: f32,
+    /// Not retail: share of the fold at which the fan close begins. 0 (the default) keeps the close in step with the fold
+    /// amount, as before. A positive value leaves the cloth a smooth billow until the sail is that far furled, then the hand-fan
+    /// close and its pleats run from there to fully gathered. A look that furls with speed can then sail without the mid-fold dip.
+    pub close_start: f32,
 }
 
 impl Fan {
@@ -134,6 +141,7 @@ pub fn parse(s: &Value) -> Option<Sails> {
         wave: if s["params"].is_array() { num(&s["wave"], 0.0).clamp(0.0, 64.0) } else { 0.0 },
         distort: if s.get("distort").and_then(Value::as_f64).is_some() { num(&s["distort"], 0.0).clamp(0.0, 2.0) } else { 0.0 },
         glow_strength: num(&s["glow_strength"], 0.0).clamp(0.0, 2.0),
+        glow_vary: num(&s["glow_vary"], 0.0).clamp(0.0, 1.0),
         line_width: num(&s["line_width"], 0.0).clamp(0.0, 0.2),
         motion: num(&s["motion"], 0.0).clamp(0.0, 0.15),
         motion_speed: num(&s["motion_speed"], 0.0).clamp(0.0, 12.0),
@@ -153,6 +161,7 @@ pub fn parse(s: &Value) -> Option<Sails> {
             races: names(&s["fan"]["races"], &["navy"]),
             pleats: num(&s["fan"]["pleats"], 6.0).clamp(1.0, 24.0),
             depth: num(&s["fan"]["depth"], 0.02).clamp(0.0, 0.2),
+            close_start: num(&s["fan"]["close_start"], 0.0).clamp(0.0, 0.95),
         }),
     })
 }
@@ -197,7 +206,8 @@ pub struct SailGlowUniform {
     pub params: Vec4,
     /// w: `backlit` (the sun's direction is the frame data's)
     pub sun: Vec4,
-    /// y: a per-sail phase (radians), w: the sail's row in `STATE`, which holds what moves (speed share, clock, bulge, fold)
+    /// x: Not retail: `fan.close_start` (0 = the fan close follows the fold amount, as before). y: a per-sail phase (radians).
+    /// w: the sail's row in `STATE`, which holds what moves (speed share, clock, bulge, fold)
     pub motion: Vec4,
     /// xy: pattern cells per UV unit along u and v. z: `wave` (cells between energy crests). w: `distort` (cells the honeycomb slides at a crest).
     pub pattern: Vec4,
@@ -262,6 +272,8 @@ struct Sail {
     size: f32,
     pleats: f32,
     depth: f32,
+    /// This sail's energy strength (`glow_strength`, varied per sail when the profile sets `glow_vary`).
+    glow: f32,
 }
 
 impl Sail {
@@ -338,10 +350,12 @@ pub(super) fn sails(
             base.base_color = base.base_color.with_alpha(1.0);
         }
         let phase = (e.index().index() as f32 * 0.618).fract() * std::f32::consts::TAU;
+        let glow = glow_strength_for(s, e.index().index());
         let row = *next_row;
         *next_row = (row + 1) % MAX_SAILS;
         let ship = parents.iter_ancestors(e).find(|a| ships.contains(*a));
         let race = ship.and_then(|e| ships.get(e).ok()).and_then(|sh| lib.as_ref().map(|l| l.classes[sh.class].race.as_str()));
+        let fan = s.fan.as_ref().filter(|f| f.applies(name, race));
         let handle = sail_mats.add(SailMaterial {
             base,
             extension: SailGlow {
@@ -349,9 +363,9 @@ pub(super) fn sails(
                     color: if s.is_plain(name) { Vec4::ZERO } else { s.glow_for(race).extend(0.0) },
                     params: s.params,
                     sun: Vec4::new(0.0, 0.0, 0.0, s.backlit),
-                    motion: Vec4::new(0.0, phase, 0.0, row as f32),
+                    motion: Vec4::new(fan.map_or(0.0, |f| f.close_start), phase, 0.0, row as f32),
                     pattern: cells.extend(s.wave).extend(s.distort),
-                    fold: Vec4::new(s.glow_strength, s.line_width, 0.0, 0.0),
+                    fold: Vec4::new(glow, s.line_width, 0.0, 0.0),
                     shape: Vec4::new(0.0, 0.0, s.motion, s.motion_speed),
                 },
                 frame: default(),
@@ -364,11 +378,10 @@ pub(super) fn sails(
         let restyled = Restyled { original: mat.0.clone(), styled: handle.clone(), ship };
         let mut entity = super::kit::swap::<StandardMaterial, _>(&mut commands, e, handle.clone());
         entity.try_insert(restyled);
-        let mut sail = Sail { ship, wind: 0.0, clock: 0.0, row, furl, size: 0.0, pleats: 0.0, depth: 0.0 };
+        let mut sail = Sail { ship, wind: 0.0, clock: 0.0, row, furl, size: 0.0, pleats: 0.0, depth: 0.0, glow };
         if !s.opaque {
             entity.try_insert(NotShadowCaster);
         }
-        let fan = s.fan.as_ref().filter(|f| f.applies(name, race));
         // the mast the fans fold onto: the centre-line geometry of the other parts of this sail's model node
         let mast: Vec<Vec3> = match (fan, parents.get(e)) {
             (Some(_), Ok(parent)) => children
@@ -395,7 +408,7 @@ pub(super) fn sails(
             if let Some(mut m) = sail_mats.get_mut(&handle) {
                 m.extension.fold = buffers.add(ShaderBuffer::new(data, RenderAssetUsages::RENDER_WORLD));
                 m.extension.u.shape = Vec4::new(billow.size, 1.0, s.motion, s.motion_speed);
-                m.extension.u.fold = Vec4::new(s.glow_strength, s.line_width, billow.pleats, billow.depth * billow.size);
+                m.extension.u.fold = Vec4::new(glow, s.line_width, billow.pleats, billow.depth * billow.size);
             }
             (sail.size, sail.pleats, sail.depth) = (billow.size, billow.pleats, billow.depth);
             // the cut already shares one normal across coincident vertices, so the belly does not split a seam
@@ -474,7 +487,7 @@ fn fold_bounds(b: &Billow, s: &Sails) -> Aabb {
     let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
     for i in 0..b.rest.len() {
         let shut = match b.fan.get(i).copied().flatten() {
-            Some(p) => fanned(&p, s.furl, b.pleats, b.depth * b.size),
+            Some(p) => fanned(&p, fan_amount(s.furl, s.fan.as_ref().map_or(0.0, |f| f.close_start)), b.pleats, b.depth * b.size),
             None => furled(b.rest[i], b.top[i], s.furl),
         };
         for q in [b.rest[i] + b.normal[i] * bulge, b.rest[i] - b.normal[i] * bulge, shut] {
@@ -756,6 +769,24 @@ impl FanSail {
     }
 }
 
+/// Not retail: this sail's energy strength. `glow_vary` 0 (the default) is `glow_strength` on every sail, as before. A positive
+/// vary shifts each sail by up to that share, from a stable hash of its entity index.
+fn glow_strength_for(s: &Sails, index: u32) -> f32 {
+    let signed = (index as f32 * 0.754_877_7).fract() * 2.0 - 1.0;
+    (s.glow_strength * (1.0 + s.glow_vary * signed)).max(0.0)
+}
+
+/// Not retail: the fan close amount for a fold `amount` (0 open .. 1 shut). `start` 0 keeps the close in step with the fold, as
+/// before. A positive start leaves the cloth un-folded as a fan until then, then eases the close to fully gathered.
+fn fan_amount(amount: f32, start: f32) -> f32 {
+    if start <= 1e-4 {
+        amount
+    } else {
+        let t = ((amount - start) / (1.0 - start).max(1e-3)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
 /// A fan sail point folded `amount` (0 open, 1 shut) about its pivot: the angle closes onto the edge, the radius stays, and
 /// the cloth between the ribs waves smoothly out of the plane (`pleats` ribs, `depth` units at the rim) as it closes.
 fn fanned(p: &FanPoint, amount: f32, pleats: f32, depth: f32) -> Vec3 {
@@ -975,7 +1006,7 @@ fn sail_energy(
         let race = sail.ship.and_then(|e| ships.get(e).ok()).and_then(|sh| lib.as_ref().map(|l| l.classes[sh.class].race.as_str()));
         m.extension.u.color = if !energy || s.is_plain(name) { Vec4::ZERO } else { s.glow_for(race).extend(0.0) };
         m.extension.u.params = if energy { s.params } else { Vec4::ZERO };
-        m.extension.u.fold.x = if !energy || s.is_plain(name) { 0.0 } else { s.glow_strength };
+        m.extension.u.fold.x = if !energy || s.is_plain(name) { 0.0 } else { sail.glow };
         m.extension.u.shape.z = if billow_on { s.motion } else { 0.0 };
     }
 }

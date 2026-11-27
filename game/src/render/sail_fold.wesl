@@ -17,7 +17,7 @@ struct SailGlow {
     color: vec4<f32>,
     params: vec4<f32>,
     sun: vec4<f32>,
-    // y: phase, w: the sail's row in `sail_state`
+    // x: `fan.close_start` (0 = close follows the fold amount). y: phase, w: the sail's row in `sail_state`
     motion: vec4<f32>,
     pattern: vec4<f32>,
     // x: glow strength, y: line width, z: pleats, w: pleat depth (mesh units)
@@ -115,16 +115,23 @@ fn fold(p: vec3<f32>, rest_normal: vec3<f32>, local: u32) -> Folded {
         let span = r0.z;
         let rim = r0.w;
         let d = p - pivot;
-        let q = turn_part(fold_data[at + 3u], a);
+        // Not retail: `motion.x` is `fan.close_start`. 0 keeps the close in step with `a`, as before (the same `fan_amount` as sails.rs).
+        let start = sail.motion.x;
+        var fa = a;
+        if start > 1e-4 {
+            let t = clamp((a - start) / max(1.0 - start, 1e-3), 0.0, 1.0);
+            fa = t * t * (3.0 - 2.0 * t);
+        }
+        let q = turn_part(fold_data[at + 3u], fa);
         let pleats = sail.fold.z;
         let depth = sail.fold.w;
         // a smooth wave, not a kinked zig-zag: the same sine `fanned` uses, so the cloth and its normal stay continuous
         let tri = sin(span * pleats * 6.2831853);
-        out.position = pivot + to_mast * a + rotate(q, d) + plane * (depth * a * rim * tri) + billow;
+        out.position = pivot + to_mast * fa + rotate(q, d) + plane * (depth * fa * rim * tri) + billow;
         let d_tri = pleats * 6.2831853 * cos(span * pleats * 6.2831853);
         // rim = |d| / the fan's longest rib, so its gradient is d * rim / |d|^2 (none at the pivot itself, where d is 0)
         let d_rim = d * (rim / max(dot(d, d), 1.0e-8));
-        let pleat = depth * a * (rim * d_tri * r2.xyz + tri * d_rim);
+        let pleat = depth * fa * (rim * d_tri * r2.xyz + tri * d_rim);
         out.normal = rotate(q, tilted(bent, pleat));
     } else {
         // sails.rs `furled`: rolled up toward the top edge (the yard), the height under it squeezed by the fold

@@ -90,7 +90,7 @@ fn fan_mesh() -> Mesh {
 
 #[test]
 fn a_fan_sail_folds_from_both_sides_onto_its_middle_rib_keeping_every_ribs_length() {
-    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0 };
+    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0, close_start: 0.0 };
     let (_, b) = subdivide(&fan_mesh(), Some(&fan), &[]).unwrap();
     assert_eq!(b.fan.len(), b.rest.len());
     let pivot = Vec3::ZERO;
@@ -177,7 +177,7 @@ fn a_jib_sized_fan_keeps_the_roller_fold() {
     m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 13]);
     m.insert_attribute(Mesh::ATTRIBUTE_UV_0, (0..13).map(|i| [i as f32 / 13.0, 0.5 * (i % 2) as f32]).collect::<Vec<_>>());
     m.insert_indices(Indices::U32((1..12).flat_map(|k| [0, k, k + 1]).collect()));
-    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0 };
+    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0, close_start: 0.0 };
     let (_, b) = subdivide(&m, Some(&fan), &[]).unwrap();
     assert!(b.fan.iter().all(Option::is_none), "too small to be a fan sail");
 }
@@ -189,7 +189,7 @@ fn a_side_fan_standing_on_a_vertical_edge_closes_to_horizontal() {
     if let Some(VertexAttributeValues::Float32x3(pos)) = m.attribute_mut(Mesh::ATTRIBUTE_POSITION) {
         pos.iter_mut().for_each(|p| *p = [p[1], -p[0], 0.0]);
     }
-    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0 };
+    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0, close_start: 0.0 };
     let (_, b) = subdivide(&m, Some(&fan), &[]).unwrap();
     for pt in b.fan.iter().flatten() {
         let shut = fanned(pt, 1.0, 4.0, 0.0);
@@ -236,7 +236,7 @@ fn the_fold_data_is_laid_out_as_the_vertex_stage_reads_it() {
         assert_eq!(r[4], b.normal[i].extend(0.0), "the rest normal, for the passes that get none");
     }
     // a fan: its table first, then each point's span, rim, fan and turn
-    let fan = Fan { matching: vec![], races: vec![], pleats: 6.0, depth: 0.02 };
+    let fan = Fan { matching: vec![], races: vec![], pleats: 6.0, depth: 0.02, close_start: 0.0 };
     let (fine, b) = subdivide(&fan_mesh(), Some(&fan), &[]).unwrap();
     let d = fold_data(&b, &triangles(&fine, b.rest.len()));
     let fans = d[0].x as usize;
@@ -277,7 +277,7 @@ fn the_bounds_hold_the_sail_open_bellied_and_shut() {
 #[test]
 fn a_sail_eases_its_bulge_out_as_it_folds() {
     let s = parse(&serde_json::json!({"billow": 0.04, "furl": 0.9})).unwrap();
-    let mut sail = Sail { ship: None, wind: 0.0, clock: 0.0, row: 0, furl: 0.0, size: 10.0, pleats: 6.0, depth: 0.02 };
+    let mut sail = Sail { ship: None, wind: 0.0, clock: 0.0, row: 0, furl: 0.0, size: 10.0, pleats: 6.0, depth: 0.02, glow: 0.0 };
     assert!(sail.fold(&s).abs_diff_eq(Vec4::new(0.4, 0.0, 6.0, 0.2), 1e-6), "open: the full bulge, not folded");
     sail.furl = 1.0;
     assert!(sail.fold(&s).abs_diff_eq(Vec4::new(0.0, 0.9, 6.0, 0.2), 1e-6), "shut: no bulge, folded by `furl`");
@@ -285,7 +285,7 @@ fn a_sail_eases_its_bulge_out_as_it_folds() {
 
 #[test]
 fn a_fan_pleats_out_of_its_plane_only_while_it_is_closing() {
-    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.1 };
+    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.1, close_start: 0.0 };
     let (_, b) = subdivide(&fan_mesh(), Some(&fan), &[]).unwrap();
     let depth = b.depth * b.size;
     assert!(depth > 0.0);
@@ -436,7 +436,7 @@ fn belly_slope(rest: Vec3, size: f32, phase: f32, clock: f32, wind: f32) -> Vec3
 
 #[test]
 fn a_cut_sail_maps_its_cloth_from_the_hub_for_the_shader() {
-    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0 };
+    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0, close_start: 0.0 };
     for (mesh, fan) in [(fan_mesh(), Some(&fan)), (quad(10.0, 10.0), None)] {
         let (fine, b) = subdivide(&mesh, fan, &[]).unwrap();
         let Some(VertexAttributeValues::Float32x2(place)) = fine.attribute(Mesh::ATTRIBUTE_UV_1) else { panic!("no uv_b") };
@@ -504,7 +504,36 @@ fn glow_and_ripple_stay_off_unless_the_profile_sets_them_and_remaster_does_not()
     let look: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let remaster = parse(&look["sails"]).unwrap();
     assert_eq!((remaster.glow_strength, remaster.line_width, remaster.motion, remaster.motion_speed), (0.0, 0.0, 0.0, 0.0));
+    assert_eq!(remaster.glow_vary, 0.0, "remaster does not vary energy per sail");
+    assert_eq!(remaster.fan.as_ref().map(|f| f.close_start), Some(0.0), "remaster's fan close still follows the fold amount");
     assert_eq!((remaster.wave, remaster.distort), (0.0, 0.0), "remaster's wave is the shader alias, not a honeycomb");
     assert!((remaster.params.y - 14.0).abs() < 1e-4, "the alias still feeds the remaster shader");
     assert!((remaster.billow - 0.035).abs() < 1e-6, "remaster's own billow is untouched");
+}
+
+#[test]
+fn glow_vary_shifts_each_sail_stably_and_stays_off_by_default() {
+    let bare = parse(&serde_json::json!({"glow_strength": 0.08})).unwrap();
+    assert_eq!(bare.glow_vary, 0.0);
+    assert_eq!(super::glow_strength_for(&bare, 0), 0.08);
+    assert_eq!(super::glow_strength_for(&bare, 7), 0.08, "no vary: every sail keeps glow_strength");
+    let s = parse(&serde_json::json!({"glow_strength": 0.08, "glow_vary": 0.25})).unwrap();
+    assert_eq!(s.glow_vary, 0.25);
+    let a = super::glow_strength_for(&s, 1);
+    let b = super::glow_strength_for(&s, 2);
+    assert_eq!(a, super::glow_strength_for(&s, 1), "stable per sail");
+    assert_ne!(a, b, "different sails differ");
+    assert!((0.08 * 0.75 - 1e-5..=0.08 * 1.25 + 1e-5).contains(&a));
+    assert!((0.08 * 0.75 - 1e-5..=0.08 * 1.25 + 1e-5).contains(&b));
+}
+
+#[test]
+fn a_fan_close_start_leaves_the_cloth_open_until_that_fold() {
+    assert_eq!(super::fan_amount(0.5, 0.0), 0.5, "start 0: the close still follows the fold");
+    assert_eq!(super::fan_amount(0.5, 0.65), 0.0, "below the start, a delayed close stays open");
+    assert!((super::fan_amount(1.0, 0.65) - 1.0).abs() < 1e-6);
+    let mid = super::fan_amount(0.825, 0.65);
+    assert!(mid > 0.4 && mid < 0.7, "halfway through the delayed close: {mid}");
+    let f = parse(&serde_json::json!({"fan": {"races": ["Navy"], "close_start": 0.65}})).unwrap();
+    assert_eq!(f.fan.as_ref().map(|fan| fan.close_start), Some(0.65));
 }

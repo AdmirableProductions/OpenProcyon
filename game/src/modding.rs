@@ -1025,6 +1025,39 @@ mod tests {
     }
 
     #[test]
+    fn a_switched_off_look_mod_leaves_the_retail_profile() {
+        let dir = std::env::temp_dir().join(format!("procyon-look-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let base = dir.join("base");
+        std::fs::create_dir_all(base.join("data")).unwrap();
+        std::fs::write(base.join("data/keep.txt"), "retail").unwrap();
+        let bundled = dir.join("bundled");
+        let look_mod = bundled.join("pretty");
+        std::fs::create_dir_all(look_mod.join("data/render")).unwrap();
+        std::fs::write(look_mod.join("mod.json"), r#"{"id":"pretty","name":"Pretty","category":"Visuals"}"#).unwrap();
+        std::fs::write(look_mod.join("data/render/look.json"), r#"{"sails":{"billow":0.2},"compare":{"master":"F1","groups":[]}}"#).unwrap();
+        let user = dir.join("user");
+        std::fs::create_dir_all(user.join("mods")).unwrap();
+        let installed = installed_in(&user, Some(&bundled));
+        let pretty = installed.iter().find(|m| m.id == "pretty").expect("the bundled look is listed");
+        assert!(!pretty.enabled, "a bundled look without default:true stays off");
+        let args = vec!["game".to_string()];
+        let (_shown, dirs) = pick_mods(&args, installed.clone(), vec![]).unwrap();
+        assert!(dirs.iter().all(|d| d != &pretty.dir), "an unticked look is not overlaid");
+        assert!(!base.join("data/render/look.json").exists(), "no profile: the classic look stays");
+        let mut on = installed.clone();
+        on.iter_mut().find(|m| m.id == "pretty").unwrap().enabled = true;
+        let (_shown, dirs) = pick_mods(&args, on, vec![]).unwrap();
+        let out = dir.join("overlay");
+        overlay_into(&base, &dirs, &out).unwrap();
+        let profile = std::fs::read_to_string(out.join("data/render/look.json")).unwrap();
+        assert!(profile.contains("\"sails\"") && profile.contains("\"compare\""), "ticked, the look replaces the profile");
+        let (_shown, forced) = pick_mods(&args, installed, vec![look_mod.clone()]).unwrap();
+        assert!(forced.iter().any(|d| d == &look_mod), "--mod turns a look on for that launch even when the tick is off");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn discovery_lists_folders_and_keeps_enabled_order() {
         let dir = std::env::temp_dir().join(format!("procyon-mods-list-{}", std::process::id()));
         for (f, meta) in [("a", r#"{"name": "Alpha", "version": "1"}"#), ("b", r#"{"id": "bee"}"#), ("c", "")] {

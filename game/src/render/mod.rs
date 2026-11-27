@@ -647,6 +647,7 @@ mod tests {
         assert!(look.sky.is_none());
         assert!(look.hide_effects.is_empty());
         assert!(look.lights.is_empty() && look.sails.is_none() && look.engines.is_none() && look.wakes.is_none());
+        assert!(compare::parse(&serde_json::json!({})).is_none(), "no compare object: the live keys are not installed");
         assert!(
             look.tracers.is_none()
                 && look.surfaces.is_none()

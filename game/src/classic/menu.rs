@@ -502,7 +502,8 @@ fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::M
         });
     }
     scrollbar(ctx, c, [472.0, 128.0, 488.0, 478.0], ScrollKind::Mods, rows.len(), MOD_ROWS, mods.scroll);
-    let note = if mods.mods.is_empty() { String::new() } else { format!("{} of {} shown. Changes apply the next time the game starts.", rows.len(), mods.mods.len()) };
+    let note =
+        if mods.mods.is_empty() { String::new() } else { format!("{} of {} shown. Tick one look. Changes apply the next time the game starts.", rows.len(), mods.mods.len()) };
     ctx.text(c, "Univers10", &note, 48.0, 422.0, 490.0, false, Color::WHITE);
     // Right: the category filter and the picked mod.
     let filter = format!("Category: {}", mods.category.as_deref().unwrap_or("All"));

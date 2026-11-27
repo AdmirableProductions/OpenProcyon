@@ -3,5 +3,5 @@
   "name": "Enhanced look",
   "version": "0.1",
   "category": "Visuals",
-  "description": "Not in the original game. An alternative to the Remaster look, not a layer on it: same drawing for tracers, wakes, smoke and the rest, with its own sails. Sail energy is the hex weave already painted on the cloth, lit by a short warm band (about a ninth of the wave, 0.175 cycles a second, colour 1, 0.8, 0.6 at strength 0.3). Emblem edges are not brightened and have no fringe. Switch this on and switch Remaster off. A look replaces the whole profile, and the later enabled mod wins. Not retail: in a battle, F1 shows the base drawing and F2 through F11, Home, End, Page Up, Page Down, Insert, Delete, A, C, D, E and G each toggle one piece. Those keys are not on the control screen."
+  "description": "Not in the original game. An alternative to the Remaster look, not a layer on it. Tick this in Mods and leave Remaster unticked, then restart: a look replaces the whole profile, and the later enabled mod wins. Unticked, nothing here runs. Not retail: in a battle, F1 shows the base drawing and the other compare keys each toggle one piece. Those keys are not on the control screen."
 }

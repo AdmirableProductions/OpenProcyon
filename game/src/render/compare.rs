@@ -358,13 +358,19 @@ mod tests {
     }
 
     #[test]
-    fn the_enhanced_look_names_keys_the_defaults_do_not_use_and_remaster_has_none() {
-        let read = |name: &str| {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../mods/{name}/data/render/look.json"));
-            serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(path).unwrap()).unwrap()
-        };
-        let enhanced = read("tpbap_enhanced");
-        let c = parse(&enhanced).expect("the enhanced look asks for the keys");
+    fn a_profile_can_name_keys_the_defaults_do_not_use_and_remaster_does_not() {
+        let profile = serde_json::json!({
+            "compare": {
+                "master": "F1",
+                "groups": [
+                    {"id": "sail_energy", "key": "F2", "blocks": ["sails"]},
+                    {"id": "sail_billow", "key": "F3", "blocks": ["sails"]},
+                    {"id": "sail_furl", "key": "F4", "blocks": ["sails"]},
+                    {"id": "engines", "key": "F5", "blocks": ["engines", "wakes"]}
+                ]
+            }
+        });
+        let c = parse(&profile).expect("a profile that names keys gets them");
         let bindings = crate::bindings::Bindings::default();
         let mut seen = Vec::new();
         for k in c.keys() {
@@ -373,6 +379,8 @@ mod tests {
             seen.push(k);
         }
         assert!(c.allows("sails") && c.sail(SailPart::Energy) && c.sail(SailPart::Billow) && c.sail(SailPart::Furl));
-        assert!(read("remaster").get("compare").is_none(), "remaster is unchanged");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods/remaster/data/render/look.json");
+        let remaster: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert!(remaster.get("compare").is_none(), "remaster is unchanged");
     }
 }

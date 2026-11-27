@@ -811,8 +811,9 @@ them on and tunes them with one file, `data/render/look.json`, and ships the sha
 rule names; the engine ships none, and a block whose shader is missing stays off with a warning in the log). The shaders of
 `mods/remaster/shaders/` are a working set to start from. Without `look.json` every part renders as classic, and a profile only
 changes drawing, never rules. Every key is optional; an absent block leaves that feature classic. `look.json` replaces as a whole
-file (it is not merged), so with two graphics mods the later one's profile is the only one, and a syntax error in it silently leaves
-the classic look; `data/render/skies.json` and `nebulae.json` are the two parts a content mod can add without owning the profile.
+file (it is not merged), so tick one look and leave the others unticked: two looks do not combine, and the later enabled mod wins. The
+tick is read at launch, so restart after changing it. A `--mod` folder is on for that launch even when its tick is off. A syntax error in
+`look.json` silently leaves the classic look; `data/render/skies.json` and `nebulae.json` are the two parts a content mod can add without owning the profile.
 
 | Key | Effect |
 |---|---|

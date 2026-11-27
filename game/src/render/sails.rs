@@ -42,9 +42,9 @@ pub struct Sails {
     pub glow: Vec3,
     /// Glow colour per ship race (the class's `race` string). A race with no entry keeps `glow`. Not hardcoded per hull.
     pub colors: std::collections::HashMap<String, Vec3>,
-    /// Not retail: honeycomb cells from one crest of the energy wave to the next. The crest travels with the sail clock, along the wind.
+    /// Not retail: honeycomb cells from one crest of the energy wave to the next. 0 unless the profile sets `wave` next to a `params` array.
     pub wave: f32,
-    /// Not retail: how far a crest slides the honeycomb, in cells.
+    /// Not retail: how far a crest slides the honeycomb, in cells. 0 unless the profile sets `distort`.
     pub distort: f32,
     /// Not retail: additive glow on the honeycomb edges. 0 unless the profile sets `glow_strength`.
     pub glow_strength: f32,
@@ -129,8 +129,10 @@ pub fn parse(s: &Value) -> Option<Sails> {
         plain: names(&s["plain"], &[]),
         glow: rgb(&s["glow"]).unwrap_or(Vec3::ZERO),
         colors: s["colors"].as_object().into_iter().flatten().filter_map(|(k, c)| Some((k.clone(), rgb(c)?))).collect(),
-        wave: num(&s["wave"], 5.0).clamp(0.5, 64.0),
-        distort: num(&s["distort"], 0.4).clamp(0.0, 2.0),
+        // `wave` beside a `params` array is the honeycomb spacing. Without that array, `wave` is the shader alias
+        // (`line` / `wave` / `steady` / `fill`) and the honeycomb stays off, so a profile that did not ask for it is unchanged.
+        wave: if s["params"].is_array() { num(&s["wave"], 0.0).clamp(0.0, 64.0) } else { 0.0 },
+        distort: if s.get("distort").and_then(Value::as_f64).is_some() { num(&s["distort"], 0.0).clamp(0.0, 2.0) } else { 0.0 },
         glow_strength: num(&s["glow_strength"], 0.0).clamp(0.0, 2.0),
         line_width: num(&s["line_width"], 0.0).clamp(0.0, 0.2),
         motion: num(&s["motion"], 0.0).clamp(0.0, 0.15),

@@ -539,3 +539,18 @@ fn a_fan_close_start_leaves_the_cloth_open_until_that_fold() {
     let f = parse(&serde_json::json!({"fan": {"races": ["Navy"], "close_start": 0.65}})).unwrap();
     assert_eq!(f.fan.as_ref().map(|fan| fan.close_start), Some(0.65));
 }
+
+#[test]
+fn a_travel_ripple_only_lifts_the_cloth_outward() {
+    // Mirrors sail_fold.wesl: along = amp * belly + travel * 0.5 * (1 + sin). A signed sine at Enhanced's motion (0.015)
+    // can overpower the belly's floor and push inward; the remapped ripple stays on the outward side of the rest plane.
+    let amp = 0.03;
+    let travel = 0.015;
+    for tenth in 0..=10 {
+        let rs = tenth as f32 / 5.0 - 1.0;
+        for belly in [0.28, 0.65, 1.02] {
+            let along = amp * belly + travel * 0.5 * (1.0 + rs);
+            assert!(along >= amp * belly - 1e-6, "along={along} rs={rs} belly={belly}");
+        }
+    }
+}

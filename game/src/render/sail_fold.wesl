@@ -106,8 +106,12 @@ fn fold(p: vec3<f32>, rest_normal: vec3<f32>, local: u32) -> Folded {
     let rarg = phase + clock * sail.shape.w - kr * (p.y + 0.6 * p.x);
     let rs = sin(rarg);
     let rc = cos(rarg);
-    let billow = n * (pin * (amp * belly + travel * rs));
-    let bent = tilted(rest_normal, amp * (belly * r1.xyz + pin * d_belly) + travel * (rs * r1.xyz + pin * rc * (-kr) * vec3<f32>(0.6, 1.0, 0.0)));
+    // The ripple only adds on the outward side of the rest plane (`0.5*(1+sin)` is 0..1). A signed sine could
+    // overpower the belly and push the cloth inward (a divot on one side of the sail, where the phase is a trough).
+    let ripple = 0.5 * (1.0 + rs);
+    let along = amp * belly + travel * ripple;
+    let billow = n * (pin * along);
+    let bent = tilted(rest_normal, along * r1.xyz + pin * (amp * d_belly + 0.5 * travel * rc * (-kr) * vec3<f32>(0.6, 1.0, 0.0)));
 
     if r1.w > 0.5 {
         // sails.rs `fanned`: the point swings about its fan's pivot onto the closing line, the pivot slides onto the mast and

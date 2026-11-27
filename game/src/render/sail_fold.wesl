@@ -8,9 +8,10 @@
 //   per fan, 3 rows: pivot (xyz), the fan's plane normal (xyz), where its pivot goes when it is shut (xyz)
 //   per vertex, 5 rows: (pin, top, span, rim), (gradient of pin xyz, 1 for a fan point), (gradient of span xyz, fan index), the
 //   quaternion that swings the point about its pivot onto the line the fan closes onto (`FanPoint::shut`), the direction the cloth
-//   bellies out along (xyz: the retail normal; here because the depth and shadow passes get no normals)
-// The mesh's own normals are continuous across coincident vertices (wedges of a retail sail do not share the
-// index). The bulge and the fold tilt and turn that one normal, so a seam does not open or shade as a hard facet.
+//   bellies out along (xyz: one billow axis at coincident vertices; here because the depth and shadow passes get no normals)
+// The cloth bellies along one direction at coincident vertices (wedges, or the two sides of a two-sided sail,
+// do not share the index; shading may still use a normal per side). The fold tilts and turns that one billow
+// direction, so a seam does not open.
 // The normals follow the bulge and the fold analytically (gradients baked once), so nothing is rebuilt on the CPU.
 
 struct SailGlow {

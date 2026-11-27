@@ -552,6 +552,34 @@ fn coincident_key(p: Vec3) -> [i64; 3] {
 /// UV pin at a shared rib can differ from one side to the other; the belly would then push only one side and open a
 /// hole. Averaging both, and snapping the rest points together, keeps the cloth a single sheet. Two fans that touch
 /// stay two: this only unifies copies of one point, not the fold they follow.
+/// The direction the cloth bellies at each vertex. Coincident copies (wedge seams, or the two sides of a
+/// two-sided sail) are aligned to one hemisphere and averaged, so opposite shading normals cannot send
+/// the belly both ways and open a hole. The mesh's own drawn normals are left alone.
+fn billow_normals(pos: &[Vec3], nor: &[Vec3]) -> Vec<Vec3> {
+    let mut refer: std::collections::HashMap<[i64; 3], Vec3> = std::collections::HashMap::new();
+    let score = |n: Vec3| (n.z, n.y, n.x);
+    for (p, n) in pos.iter().zip(nor) {
+        let k = coincident_key(*p);
+        let r = refer.entry(k).or_insert(*n);
+        if score(*n) > score(*r) {
+            *r = *n;
+        }
+    }
+    let mut acc: std::collections::HashMap<[i64; 3], Vec3> = std::collections::HashMap::new();
+    for (p, n) in pos.iter().zip(nor) {
+        let k = coincident_key(*p);
+        let r = refer[&k];
+        *acc.entry(k).or_default() += if n.dot(r) < 0.0 { -*n } else { *n };
+    }
+    pos.iter()
+        .map(|p| {
+            let k = coincident_key(*p);
+            let s = acc[&k];
+            if s.length_squared() > 1e-8 { s.normalize() } else { refer[&k].normalize_or_zero() }
+        })
+        .collect()
+}
+
 fn weld_coincident(pos: &mut [Vec3], pin: &mut [f32]) {
     let mut acc: std::collections::HashMap<[i64; 3], (Vec3, f32, u32)> = std::collections::HashMap::new();
     for (p, s) in pos.iter().zip(pin.iter()) {
@@ -622,6 +650,9 @@ fn subdivide(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Bil
     // continuous and the seam does not open into a hole.
     smooth_coincident(&out_p, &mut out_n);
     weld_coincident(&mut out_p, &mut pin);
+    // Shading keeps per-side normals (a two-sided sail has opposite faces). The belly follows one
+    // shared axis, or those faces would move apart and open a hole.
+    let billow_n = billow_normals(&out_p, &out_n);
     fine.insert_attribute(Mesh::ATTRIBUTE_POSITION, out_p.iter().map(|v| v.to_array()).collect::<Vec<_>>());
     fine.insert_attribute(Mesh::ATTRIBUTE_NORMAL, out_n.iter().map(|v| v.to_array()).collect::<Vec<_>>());
     fine.insert_attribute(Mesh::ATTRIBUTE_UV_0, out_uv);
@@ -660,7 +691,7 @@ fn subdivide(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Bil
         .collect();
     fine.insert_attribute(Mesh::ATTRIBUTE_UV_1, place);
     let (pleats, depth) = fan.map_or((0.0, 0.0), |f| (f.pleats, f.depth));
-    Some((fine, Billow { rest: out_p, normal: out_n, pin, top: out_top, size, fan: fans.unwrap_or_default(), pleats, depth }))
+    Some((fine, Billow { rest: out_p, normal: billow_n, pin, top: out_top, size, fan: fans.unwrap_or_default(), pleats, depth }))
 }
 
 /// The fan a sail makes: its pivot (where the ribs meet), plane and span.

@@ -494,6 +494,63 @@ fn coincident_vertices_share_one_normal_so_the_belly_does_not_split() {
     assert!(seen.len() < b.rest.len());
 }
 
+#[test]
+fn two_sided_sails_share_one_billow_direction_so_the_sides_do_not_split() {
+    // The same square, drawn twice, with opposite shading normals, as a two-sided retail sail is.
+    let mut split = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    let pos = vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]];
+    let uv = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let mut pos2 = pos.clone();
+    pos2.extend_from_slice(&pos);
+    let mut uv2 = uv.clone();
+    uv2.extend_from_slice(&uv);
+    let mut nor = vec![[0.0, 0.0, 1.0]; 6];
+    nor.extend_from_slice(&[[0.0, 0.0, -1.0]; 6]);
+    split.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos2);
+    split.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
+    split.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv2);
+    split.insert_indices(Indices::U32((0..12).collect()));
+    let (fine, b) = subdivide(&split, None, &[]).unwrap();
+    let Some(VertexAttributeValues::Float32x3(drawn)) = fine.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("no normals") };
+    let key = |p: Vec3| p.to_array().map(|c| (c * 1000.0).round() as i64);
+    let mut seen: std::collections::HashMap<[i64; 3], Vec3> = std::collections::HashMap::new();
+    let mut mesh_seen: std::collections::HashMap<[i64; 3], Vec3> = std::collections::HashMap::new();
+    let mut kept_two_sided = false;
+    for (i, rest) in b.rest.iter().enumerate() {
+        let n = b.normal[i];
+        match seen.get(&key(*rest)) {
+            Some(prev) => assert!(prev.abs_diff_eq(n, 1e-5), "the belly direction splits at {rest}: {prev} vs {n}"),
+            None => {
+                seen.insert(key(*rest), n);
+            }
+        }
+        let mesh_n = Vec3::from(drawn[i]);
+        if let Some(prev) = mesh_seen.get(&key(*rest)) {
+            if prev.dot(mesh_n) < -0.5 {
+                kept_two_sided = true;
+            }
+        } else {
+            mesh_seen.insert(key(*rest), mesh_n);
+        }
+    }
+    assert!(kept_two_sided, "shading still uses a normal per side");
+    let s = parse(&serde_json::json!({"billow": 0.03, "motion": 0.015, "motion_speed": 1.4, "furl": 0.9})).unwrap();
+    let clusters = rest_clusters(&b.rest, b.size);
+    for (furl, phase, clock) in [(0.0, 0.0, 0.0), (0.0, 2.7, 0.0), (0.65, 1.2, 3.5), (0.9, 0.0, 0.0)] {
+        let pos = (0..b.rest.len()).map(|i| fold_like_shader(&b, i, &s, 1.0, clock, phase, furl)).collect::<Vec<_>>();
+        for ids in &clusters {
+            if ids.len() < 2 {
+                continue;
+            }
+            let a = pos[ids[0]];
+            for &j in &ids[1..] {
+                let gap = a.distance(pos[j]);
+                assert!(gap <= 1e-4, "two-sided belly opened a {gap} gap at furl={furl}");
+            }
+        }
+    }
+}
+
 /// A half-disc fan cut into wedges that share only positions, not indices, each with its own UV island, as a retail Navy sail is.
 fn split_wedge_fan(wedges: usize) -> Mesh {
     let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
@@ -559,6 +616,235 @@ fn coincident_wedge_seams_stay_closed_when_the_cloth_bellies_and_the_fan_shuts()
             }
         }
     }
+}
+
+/// Positions, normals, UVs, triangles and mast points of every sail primitive in a ship GLB.
+#[allow(clippy::type_complexity)]
+fn glb_sail_meshes(bytes: &[u8]) -> Vec<(String, Mesh, Vec<Vec3>)> {
+    let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let doc: Value = serde_json::from_slice(&bytes[20..20 + json_len]).unwrap();
+    let bin_at = 20 + json_len + 8;
+    let bin = &bytes[bin_at..];
+    let read = |acc: usize, width: usize| -> Vec<u8> {
+        let a = &doc["accessors"][acc];
+        let v = &doc["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
+        let off = v["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+        bin[off..off + a["count"].as_u64().unwrap() as usize * width].to_vec()
+    };
+    let f2 = |b: Vec<u8>| -> Vec<[f32; 2]> { b.as_chunks::<8>().0.iter().map(|c| std::array::from_fn(|i| f32::from_le_bytes(c[4 * i..4 * i + 4].try_into().unwrap()))).collect() };
+    let f3 = |b: Vec<u8>| -> Vec<[f32; 3]> { b.as_chunks::<12>().0.iter().map(|c| std::array::from_fn(|i| f32::from_le_bytes(c[4 * i..4 * i + 4].try_into().unwrap()))).collect() };
+    let mut out = vec![];
+    for mesh in doc["meshes"].as_array().unwrap() {
+        let prims = mesh["primitives"].as_array().unwrap();
+        let name_of = |p: &Value| doc["materials"][p["material"].as_u64().unwrap_or(0) as usize]["name"].as_str().unwrap_or("").to_string();
+        let mast: Vec<Vec3> = prims
+            .iter()
+            .filter(|p| !name_of(p).to_lowercase().contains("sail"))
+            .flat_map(|p| f3(read(p["attributes"]["POSITION"].as_u64().unwrap() as usize, 12)))
+            .map(Vec3::from)
+            .filter(|q| q.x.abs() < MAST_HALF_WIDTH)
+            .collect();
+        for p in prims {
+            let name = name_of(p);
+            if !name.to_lowercase().contains("sail") {
+                continue;
+            }
+            let pos = f3(read(p["attributes"]["POSITION"].as_u64().unwrap() as usize, 12));
+            let nor = f3(read(p["attributes"]["NORMAL"].as_u64().unwrap() as usize, 12));
+            let uv = p["attributes"].get("TEXCOORD_0").and_then(|v| v.as_u64()).map(|a| f2(read(a as usize, 8))).unwrap_or_else(|| vec![[0.0, 0.0]; pos.len()]);
+            let ia = p["indices"].as_u64().unwrap() as usize;
+            let wide = doc["accessors"][ia]["componentType"].as_u64() == Some(5125);
+            let raw = read(ia, if wide { 4 } else { 2 });
+            let idx: Vec<u32> = if wide {
+                raw.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
+            } else {
+                raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c) as u32).collect()
+            };
+            let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+            m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+            m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
+            m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+            m.insert_indices(Indices::U32(idx));
+            out.push((name, m, mast.clone()));
+        }
+    }
+    out
+}
+
+/// CPU copy of `sail_fold.wesl` `fold` (position only).
+fn fold_like_shader(b: &Billow, i: usize, s: &Sails, wind: f32, clock: f32, phase: f32, furl: f32) -> Vec3 {
+    let f = furl * furl * (3.0 - 2.0 * furl);
+    let a = s.furl * f;
+    let amp = s.billow * b.size * (1.0 - f);
+    let peak = s.furl;
+    let open = if peak > 1e-4 { 1.0 - a / peak } else { 1.0 - a };
+    let travel = s.motion * b.size * open.max(0.0);
+    let p = b.rest[i];
+    let bel = belly(p, b.size, phase, clock, wind);
+    let kr = std::f32::consts::TAU / b.size.max(1e-3);
+    let rarg = phase + clock * s.motion_speed - kr * (p.y + 0.6 * p.x);
+    let along = amp * bel + travel * 0.5 * (1.0 + rarg.sin());
+    let extra = b.normal[i] * (b.pin[i] * along);
+    let close = s.fan.as_ref().map_or(0.0, |fan| fan.close_start);
+    match b.fan.get(i).copied().flatten() {
+        Some(pt) => fanned(&pt, fan_amount(a, close, peak), b.pleats, b.depth * b.size) + extra,
+        None => furled(p + extra, b.top[i], a),
+    }
+}
+
+fn rest_clusters(rest: &[Vec3], size: f32) -> Vec<Vec<usize>> {
+    let tol = (1e-4 * size).max(1e-3);
+    let mut parent: Vec<usize> = (0..rest.len()).collect();
+    for i in 0..rest.len() {
+        for j in 0..i {
+            if rest[i].distance(rest[j]) <= tol {
+                let (mut a, mut b) = (i, j);
+                while parent[a] != a {
+                    a = parent[a];
+                }
+                while parent[b] != b {
+                    b = parent[b];
+                }
+                parent[a] = b;
+            }
+        }
+    }
+    for i in 0..rest.len() {
+        let mut r = i;
+        while parent[r] != r {
+            r = parent[r];
+        }
+        let mut k = i;
+        while parent[k] != r {
+            let n = parent[k];
+            parent[k] = r;
+            k = n;
+        }
+    }
+    let mut groups: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+    for (i, &root) in parent.iter().enumerate() {
+        groups.entry(root).or_default().push(i);
+    }
+    groups.into_values().filter(|g| g.len() > 1).collect()
+}
+
+fn attr_diffs(b: &Billow, uv: &[[f32; 2]], i: usize, j: usize) -> String {
+    let mut d = vec![];
+    let (pi, pj) = (b.pin[i], b.pin[j]);
+    if (pi - pj).abs() > 1e-5 {
+        d.push(format!("pin {pi:.5} vs {pj:.5}"));
+    }
+    if (b.top[i] - b.top[j]).abs() > 1e-5 {
+        d.push(format!("top {:.5} vs {:.5}", b.top[i], b.top[j]));
+    }
+    if !b.normal[i].abs_diff_eq(b.normal[j], 1e-4) {
+        d.push(format!("normal {:?} vs {:?}", b.normal[i], b.normal[j]));
+    }
+    if uv[i] != uv[j] && (Vec2::from(uv[i]) - Vec2::from(uv[j])).length() > 1e-5 {
+        d.push(format!("uv {:?} vs {:?}", uv[i], uv[j]));
+    }
+    let (fi, fj) = (b.fan.get(i).copied().flatten(), b.fan.get(j).copied().flatten());
+    match (fi, fj) {
+        (None, None) => {}
+        (Some(_), None) => d.push("fan vs roller".into()),
+        (None, Some(_)) => d.push("roller vs fan".into()),
+        (Some(a), Some(bpt)) => {
+            if !a.pivot.abs_diff_eq(bpt.pivot, 1e-4) {
+                d.push(format!("pivot {:?} vs {:?}", a.pivot, bpt.pivot));
+            }
+            if !a.to_mast.abs_diff_eq(bpt.to_mast, 1e-4) {
+                d.push(format!("to_mast {:?} vs {:?}", a.to_mast, bpt.to_mast));
+            }
+            if !a.n.abs_diff_eq(bpt.n, 1e-4) {
+                d.push(format!("plane {:?} vs {:?}", a.n, bpt.n));
+            }
+            if (a.span - bpt.span).abs() > 1e-5 {
+                d.push(format!("span {:.5} vs {:.5}", a.span, bpt.span));
+            }
+            if (a.rim - bpt.rim).abs() > 1e-5 {
+                d.push(format!("rim {:.5} vs {:.5}", a.rim, bpt.rim));
+            }
+            if !a.rest.abs_diff_eq(bpt.rest, 1e-4) {
+                d.push(format!("fan.rest {:?} vs {:?}", a.rest, bpt.rest));
+            }
+            if !a.shut.abs_diff_eq(bpt.shut, 1e-4) {
+                d.push(format!("shut {:?} vs {:?}", a.shut, bpt.shut));
+            }
+        }
+    }
+    if d.is_empty() { "no stored attr diff".into() } else { d.join(", ") }
+}
+
+/// Measure (and require closed) seams on a real Navy Man-O-War under Enhanced and Remaster fold numbers.
+#[test]
+fn navy_manowar_coincident_seams_stay_closed_under_enhanced_and_remaster() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/ships/Ship_Navy_ManOWar/model.glb");
+    assert!(path.is_file(), "imported Man-O-War missing at {}", path.display());
+    let bytes = std::fs::read(&path).unwrap();
+    let enhanced = parse(&serde_json::json!({
+        "billow": 0.03, "motion": 0.015, "motion_speed": 1.4, "furl": 0.9,
+        "fan": {"races": ["Navy"], "pleats": 7, "depth": 0.016, "close_start": 0.65}
+    }))
+    .unwrap();
+    let remaster = parse(&serde_json::json!({
+        "billow": 0.035, "furl": 0.9,
+        "fan": {"races": ["Navy"], "pleats": 7, "depth": 0.03}
+    }))
+    .unwrap();
+    let states = [0.0, 0.4, 0.65, 0.9, 1.0];
+    let phases = [0.0, 1.2, 2.7];
+    let clocks = [0.0, 3.5];
+    let mut worst = 0.0f32;
+    let mut report = vec![];
+    for (label, sails) in [("Enhanced", &enhanced), ("Remaster", &remaster)] {
+        for (name, mesh, mast) in glb_sail_meshes(&bytes) {
+            let Some((fine, b)) = subdivide(&mesh, sails.fan.as_ref(), &mast) else { continue };
+            let Some(VertexAttributeValues::Float32x2(uv)) = fine.attribute(Mesh::ATTRIBUTE_UV_0) else { panic!("no cut uv") };
+            let groups = rest_clusters(&b.rest, b.size);
+            if groups.is_empty() {
+                continue;
+            }
+            for furl in states {
+                for &phase in &phases {
+                    for &clock in &clocks {
+                        let mut gap = 0.0f32;
+                        let mut pair = (0, 0);
+                        for g in &groups {
+                            for (a, &i) in g.iter().enumerate() {
+                                let qi = fold_like_shader(&b, i, sails, 1.0, clock, phase, furl);
+                                for &j in &g[a + 1..] {
+                                    let qj = fold_like_shader(&b, j, sails, 1.0, clock, phase, furl);
+                                    let d = qi.distance(qj);
+                                    if d > gap {
+                                        gap = d;
+                                        pair = (i, j);
+                                    }
+                                }
+                            }
+                        }
+                        if gap > worst {
+                            worst = gap;
+                        }
+                        if gap > 1e-4 * b.size.max(1.0) {
+                            let (i, j) = pair;
+                            report.push(format!(
+                                "{label} {name} furl={furl} phase={phase} clock={clock} size={:.3} gap={gap:.5} at rest {:?} vs {:?}: {}",
+                                b.size,
+                                b.rest[i],
+                                b.rest[j],
+                                attr_diffs(&b, uv, i, j)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for line in &report {
+        eprintln!("{line}");
+    }
+    eprintln!("navy_manowar worst coincident gap: {worst:.6} ({} openings)", report.len());
+    assert!(worst <= 1e-3, "coincident seams open by up to {worst:.5}; {} cases:\n{}", report.len(), report.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
 }
 
 #[test]

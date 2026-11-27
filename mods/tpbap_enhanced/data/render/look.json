@@ -282,7 +282,7 @@
   "currents": {
     "brightness": 0.6,
     "streaks": 10,
-    "sparkle": 0.12,
+    "sparkle": 0.0,
     "core": 1.0,
     "texture": 0.2,
     "color": [
@@ -295,7 +295,7 @@
       0.85,
       1.0
     ],
-    "fill": 0.06,
+    "fill": 0.2,
     "pulse": 0.4,
     "wave_height": 6,
     "wave_length": 110,

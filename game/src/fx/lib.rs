@@ -159,6 +159,13 @@ impl FxLib {
         self.effects.iter().map(|(n, &i)| (n.as_str(), i))
     }
 
+    /// The effect's velocity-emitter length at the start of its curve, in world units per second, before the ship's speed
+    /// scales it. The longest among its primitives. 0 when the effect is unknown or has no velocity length.
+    pub fn velocity_length(&self, name: &str) -> f32 {
+        let Some(&i) = self.effects.get(name) else { return 0.0 };
+        self.list.get(i).map(|e| e.prims.iter().map(|p| p.vel_l.at(0.0, 0.0)).fold(0.0, f32::max)).unwrap_or(0.0)
+    }
+
     /// A library of empty effects with these names (index = position), for tests that need effect names but no game data.
     #[cfg(test)]
     pub fn with_names(names: &[&str]) -> Self {
@@ -462,6 +469,16 @@ mod tests {
         assert!(source.fallback_life.is_infinite(), "start-only source particles remain available");
         let engine = &lib.list[lib.effects["NavyEngine_Light"]].prims[0];
         assert_eq!(engine.life.as_ref().unwrap().at(0.0, 0.0), 1.0, "explicit expiration is unchanged");
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn heavier_engine_exhausts_are_thrown_further() {
+        let lib = FxLib::from_world(&mut World::new());
+        let reach = |name: &str| lib.velocity_length(name);
+        assert_eq!((reach("NavyEngine_Light"), reach("NavyEngine_Medium"), reach("NavyEngine_Heavy"), reach("NavyEngine_ExtraHeavy")), (2.0, 4.0, 8.0, 16.0));
+        assert_eq!((reach("PirateEngine_Medium"), reach("PirateEngine_Heavy"), reach("PirateEngine_ExtraHeavy")), (4.0, 8.0, 16.0));
+        assert_eq!(reach("no such effect"), 0.0);
     }
 
     #[test]

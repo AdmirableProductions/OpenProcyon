@@ -228,6 +228,11 @@ particles and the authored EFT brightness/size/rectangle curves are unchanged. T
 - Horizontal: each update the base turns toward the aim point by HorizontalRotationSpeed x 0.033 s (the original's fixed tick),
   never past the error, and the resulting yaw (relative to the mount's rest direction) is clamped to +-half the mount arc.
   This runs whatever the range: guns follow a target they cannot reach, stopping at the arc edge. Inverted mounts flip the sign.
+- Rest direction: the gun node's (yaw, pitch, roll) from the ship's mesh scene, composed like every scene node (yaw about up, then
+  pitch about starboard, then roll about forward). Inverted (under-hull) mounts carry a pitch of 180 degrees, which turns them end
+  for end as well as upside down. Play (#706): the Procyon Man-O-War's rear heavy lancer (yaw 0, pitch 180, arc 180) fires only into
+  the half behind the ship; with this order the lancers named for the stern (Fast Frigate, Heavy Escort, Tenders) face aft and those
+  at the bow face forward.
 - Aligned means the remaining angle is under 1 degree (pi/180, set).
 - Vertical runs only once the base is aligned, and only if the horizontal distance is within the gun's range; it steps the
   barrel at VerticalRotationSpeed toward the ballistic (or lob) elevation, clamped to the vertical limits; 1 degree tolerance.

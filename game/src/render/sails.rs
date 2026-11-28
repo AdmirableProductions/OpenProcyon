@@ -82,6 +82,10 @@ pub struct Sails {
     pub furl_full: Option<f32>,
     /// Sails that fold like a hand fan instead of a roller blind.
     pub fan: Option<Fan>,
+    /// Not retail: the cut cloth bellies and folds as one smooth sheet (`smooth` in `subdivide_with`): pinned only at its
+    /// outline, along one outward axis per sail, with pleats no steeper than `PLEAT_SLOPE` and normals taken from the folded
+    /// shape. false (the default) keeps the previous cut, as Remaster has it.
+    pub smooth: bool,
 }
 
 /// The `fan` part of the `sails` block.
@@ -163,6 +167,7 @@ pub fn parse(s: &Value) -> Option<Sails> {
             depth: num(&s["fan"]["depth"], 0.02).clamp(0.0, 0.2),
             close_start: num(&s["fan"]["close_start"], 0.0).clamp(0.0, 0.95),
         }),
+        smooth: s["smooth"].as_bool().unwrap_or(false),
     })
 }
 
@@ -299,6 +304,9 @@ struct Billow {
     fan: Vec<Option<FanPoint>>,
     pleats: f32,
     depth: f32,
+    /// Not retail: cut with `smooth` (pin, billow axis and fan pleats as `subdivide_with` says; the vertex stage takes its
+    /// normals from the folded shape).
+    smooth: bool,
 }
 
 /// One vertex of a fan sail: where it sits about the fan's pivot, in the sail's plane.
@@ -317,6 +325,15 @@ struct FanPoint {
     shut: Quat,
     /// Where the pivot goes when the fan is shut, from where it is (onto the mast).
     to_mast: Vec3,
+    /// The line the fan closes onto, from the pivot (`shut` turns `rest` onto it), and the fan's longest rib.
+    target: Vec3,
+    radius: f32,
+    /// Not retail (`smooth`): the most the pleats wave out at the rim for each share of the fan still open (mesh units), so
+    /// they never get steeper than `PLEAT_SLOPE` as the fan narrows. 0 = no limit, as before.
+    cap: f32,
+    /// Not retail (`smooth`): this fan's size over the cut mesh's (`Billow::size`), which scales its pleats. 1 = the whole
+    /// mesh's size, as before.
+    scale: f32,
 }
 
 /// Materials named like retail sail textures ("sail.tga", "square sails orange.tga") become sail materials, one per sail
@@ -401,14 +418,15 @@ pub(super) fn sails(
             _ => vec![],
         };
         if (s.billow > 0.0 || s.furl > 0.0 || s.motion > 0.0)
-            && let Some((fine, billow)) = meshes.get(&mesh.0).and_then(|m| subdivide(m, fan, &mast))
+            && let Some((fine, billow)) = meshes.get(&mesh.0).and_then(|m| subdivide_with(m, fan, &mast, s.smooth))
         {
             // the fold data goes to the GPU once; the bounds hold the sail open, bellied and shut, so culling never cuts it off
             let data = fold_data(&billow, &triangles(&fine, billow.rest.len()));
             let bounds = fold_bounds(&billow, s);
             if let Some(mut m) = sail_mats.get_mut(&handle) {
                 m.extension.fold = buffers.add(ShaderBuffer::new(data, RenderAssetUsages::RENDER_WORLD));
-                m.extension.u.shape = Vec4::new(billow.size, 1.0, s.motion, s.motion_speed);
+                // shape.y: 1 = fold data as before, 2 = `smooth` (sail_fold.wesl's `smooth_fold`)
+                m.extension.u.shape = Vec4::new(billow.size, if billow.smooth { 2.0 } else { 1.0 }, s.motion, s.motion_speed);
                 m.extension.u.fold = Vec4::new(glow, s.line_width, billow.pleats, billow.depth * billow.size);
             }
             (sail.size, sail.pleats, sail.depth) = (billow.size, billow.pleats, billow.depth);
@@ -446,28 +464,38 @@ fn gradients(pos: &[Vec3], tris: &[[usize; 3]], f: impl Fn(usize) -> Option<f32>
     sum.iter().zip(&weight).map(|(g, w)| if *w > 0.0 { *g / *w } else { Vec3::ZERO }).collect()
 }
 
+/// Rows a fan takes in the table at the head of `fold_data` (`FAN_ROWS` in sail_fold.wesl).
+const FAN_ROWS: usize = 4;
+
 /// What the vertex stage reads to belly and fold the cut sail (layout in sail_fold.wesl): a header with the number of fans, each
-/// fan (pivot, plane normal, where its pivot goes when shut), then `FOLD_ROWS` rows a vertex. The cut mesh's patches each come
-/// from one retail triangle, so a triangle never mixes two fans.
+/// fan (`FAN_ROWS`: pivot and pleat cap, plane normal and pleat scale, where its pivot goes when shut, the line it closes onto
+/// and its longest rib), then `FOLD_ROWS` rows a vertex. The cut mesh's patches each come from one retail triangle, so a
+/// triangle never mixes two fans.
 fn fold_data(b: &Billow, tris: &[[usize; 3]]) -> Vec<Vec4> {
     let point = |i: usize| b.fan.get(i).copied().flatten();
-    let mut fans: Vec<(Vec3, Vec3, Vec3)> = vec![];
+    let mut fans: Vec<[Vec4; FAN_ROWS]> = vec![];
     let fan_of: Vec<Option<usize>> = (0..b.rest.len())
         .map(|i| {
             let p = point(i)?;
-            let key = (p.pivot, p.n, p.to_mast);
+            let key = [p.pivot.extend(p.cap), p.n.extend(p.scale), p.to_mast.extend(0.0), p.target.extend(p.radius)];
             Some(fans.iter().position(|f| *f == key).unwrap_or_else(|| {
                 fans.push(key);
                 fans.len() - 1
             }))
         })
         .collect();
-    let pin = gradients(&b.rest, tris, |i| Some(b.pin[i]));
-    let span = gradients(&b.rest, tris, |i| point(i).map(|p| p.span));
-    let mut out = Vec::with_capacity(1 + 3 * fans.len() + FOLD_ROWS * b.rest.len());
+    let mut pin = gradients(&b.rest, tris, |i| Some(b.pin[i]));
+    let mut span = gradients(&b.rest, tris, |i| point(i).map(|p| p.span));
+    if b.smooth {
+        // one slope at coincident copies (wedge seams, both sides), so the normals the vertex stage takes from the folded
+        // shape agree across a seam
+        weld_vectors(&b.rest, &mut pin);
+        weld_vectors(&b.rest, &mut span);
+    }
+    let mut out = Vec::with_capacity(1 + FAN_ROWS * fans.len() + FOLD_ROWS * b.rest.len());
     out.push(Vec4::new(fans.len() as f32, 0.0, 0.0, 0.0));
-    for (pivot, n, to_mast) in &fans {
-        out.extend([pivot.extend(0.0), n.extend(0.0), to_mast.extend(0.0)]);
+    for rows in &fans {
+        out.extend(rows);
     }
     for i in 0..b.rest.len() {
         let p = point(i);
@@ -494,6 +522,10 @@ fn fold_bounds(b: &Billow, s: &Sails) -> Aabb {
         for q in [b.rest[i] + b.normal[i] * bulge, b.rest[i] - b.normal[i] * bulge, shut] {
             (lo, hi) = (lo.min(q), hi.max(q));
         }
+    }
+    if b.smooth {
+        // the smooth fold turns the belly with the closing fan, so it may stand out any way while it shuts
+        (lo, hi) = (lo - Vec3::splat(bulge), hi + Vec3::splat(bulge));
     }
     Aabb::from_min_max(lo, hi)
 }
@@ -529,17 +561,38 @@ fn uv_world_scale(mesh: &Mesh) -> Option<Vec2> {
     (weight > 0.0).then(|| sum / weight)
 }
 
-/// Vertices that land on the same point (a sail's wedges do, without sharing the index) take one averaged normal.
+/// Vertices that land on the same point (a sail's wedges do, without sharing the index) take one averaged normal for each
+/// side. The two faces of a two-sided sail are kept apart: their normals point opposite ways, and averaging them together
+/// left a tiny leftover pointing anywhere, which the cloth was then shaded with.
 fn smooth_coincident(pos: &[Vec3], nor: &mut [Vec3]) {
-    let mut acc: std::collections::HashMap<[i64; 3], Vec3> = std::collections::HashMap::new();
-    for (p, n) in pos.iter().zip(nor.iter()) {
-        *acc.entry(coincident_key(*p)).or_default() += *n;
+    let mut sides: std::collections::HashMap<[i64; 3], Vec<Vec3>> = std::collections::HashMap::new();
+    let mut side = vec![0usize; pos.len()];
+    for (i, (p, n)) in pos.iter().zip(nor.iter()).enumerate() {
+        let acc = sides.entry(coincident_key(*p)).or_default();
+        side[i] = acc.iter().position(|a| a.dot(*n) >= 0.0).unwrap_or_else(|| {
+            acc.push(Vec3::ZERO);
+            acc.len() - 1
+        });
+        acc[side[i]] += *n;
     }
-    for (p, n) in pos.iter().zip(nor.iter_mut()) {
-        let s = acc[&coincident_key(*p)];
+    for (i, (p, n)) in pos.iter().zip(nor.iter_mut()).enumerate() {
+        let s = sides[&coincident_key(*p)][side[i]];
         if s.length_squared() > 1e-8 {
             *n = s.normalize();
         }
+    }
+}
+
+/// Each vector averaged over the vertices that land on its point (see `coincident_key`).
+fn weld_vectors(pos: &[Vec3], v: &mut [Vec3]) {
+    let mut acc: std::collections::HashMap<[i64; 3], (Vec3, f32)> = std::collections::HashMap::new();
+    for (p, x) in pos.iter().zip(v.iter()) {
+        let e = acc.entry(coincident_key(*p)).or_insert((Vec3::ZERO, 0.0));
+        *e = (e.0 + *x, e.1 + 1.0);
+    }
+    for (p, x) in pos.iter().zip(v.iter_mut()) {
+        let (sum, n) = acc[&coincident_key(*p)];
+        *x = sum / n;
     }
 }
 
@@ -595,7 +648,21 @@ fn weld_coincident(pos: &mut [Vec3], pin: &mut [f32]) {
 }
 
 /// The sail mesh cut so no triangle edge is longer than about a 14th of the sail, keeping position, normal and UV.
+#[cfg(test)]
 fn subdivide(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Billow)> {
+    subdivide_with(mesh, fan, mast, false)
+}
+
+/// Not retail: steepest slope (rise over run across the cloth) the pleats of a closing `smooth` fan reach. Engine choice.
+const PLEAT_SLOPE: f32 = 0.35;
+
+/// `subdivide`. With `smooth` (Not retail) the cloth is shaped as one sheet instead: its pin comes from where a point lies in
+/// its sail, not from the texture (each wedge of a retail fan has a UV island of its own, so the UV pin held every rib still
+/// and bellied each wedge into a dome of its own), each sail bellies along one outward axis (away from its mast when it has
+/// one; the coincident-vertex axis could flip from one point to the next and spike the cloth), a fan's belly and pleats scale
+/// with that sail rather than the whole mesh (which can hold every sail of a mast), and a fan's pleats never get steeper than
+/// `PLEAT_SLOPE` as it narrows.
+fn subdivide_with(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3], smooth: bool) -> Option<(Mesh, Billow)> {
     let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { return None };
     let Some(VertexAttributeValues::Float32x3(nor)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { return None };
     let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else { return None };
@@ -652,25 +719,43 @@ fn subdivide(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Bil
     weld_coincident(&mut out_p, &mut pin);
     // Shading keeps per-side normals (a two-sided sail has opposite faces). The belly follows one
     // shared axis, or those faces would move apart and open a hole.
-    let billow_n = billow_normals(&out_p, &out_n);
+    let mut billow_n = billow_normals(&out_p, &out_n);
     fine.insert_attribute(Mesh::ATTRIBUTE_POSITION, out_p.iter().map(|v| v.to_array()).collect::<Vec<_>>());
     fine.insert_attribute(Mesh::ATTRIBUTE_NORMAL, out_n.iter().map(|v| v.to_array()).collect::<Vec<_>>());
     fine.insert_attribute(Mesh::ATTRIBUTE_UV_0, out_uv);
     fine.insert_indices(Indices::U32(idx));
-    let fans = fan.map(|_| {
+    let pleats_of = fan.map_or(1.0, |f| f.pleats);
+    let mut fans = fan.map(|_| {
         let groups = fan_groups(pos, &tris);
         let mut sails: std::collections::HashMap<usize, Option<FanSail>> = std::collections::HashMap::new();
         for &i in &used {
             if let Some((root, hub)) = groups[i] {
                 sails.entry(root).or_insert_with(|| {
                     let verts: Vec<(Vec3, Vec3)> = used.iter().filter(|&&j| groups[j].is_some_and(|g| g.0 == root)).map(|&j| (p(j), Vec3::from(nor[j]))).collect();
-                    FanSail::new(&verts, hub)
+                    FanSail::new_with(&verts, hub, smooth)
                 });
             }
         }
         fold_lines(&mut sails.values_mut().flatten().collect::<Vec<_>>(), mast);
-        out_p.iter().zip(&out_sail).map(|(&q, &src)| groups[src].and_then(|(root, _)| sails[&root].as_ref()).map(|f| f.point(q))).collect::<Vec<_>>()
+        out_p
+            .iter()
+            .zip(&out_sail)
+            .map(|(&q, &src)| {
+                let f = groups[src].and_then(|(root, _)| sails[&root].as_ref())?;
+                let mut pt = f.point(q);
+                if smooth {
+                    pt.cap = PLEAT_SLOPE * f.rim * (f.max - f.min) / (std::f32::consts::TAU * pleats_of.max(1.0));
+                }
+                Some(pt)
+            })
+            .collect::<Vec<_>>()
     });
+    if smooth {
+        let piece: Vec<usize> = out_sail.iter().map(|&a| sail[a]).collect();
+        let mut points = fans.take().unwrap_or_else(|| vec![None; out_p.len()]);
+        (pin, billow_n) = smooth_cloth(&out_p, &out_n, &piece, &mut points, size);
+        fans = fan.map(|_| points);
+    }
     // the sail shader's map of the cloth (`uv_b`): x 0 at a fan's hub .. 1 at its rim, y across its span; on other cloth x 0 at
     // its sail's bottom edge .. 1 at its top, y across it (along whichever level axis it is wider)
     let mut bounds: std::collections::HashMap<usize, (Vec3, Vec3)> = std::collections::HashMap::new();
@@ -691,7 +776,136 @@ fn subdivide(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Bil
         .collect();
     fine.insert_attribute(Mesh::ATTRIBUTE_UV_1, place);
     let (pleats, depth) = fan.map_or((0.0, 0.0), |f| (f.pleats, f.depth));
-    Some((fine, Billow { rest: out_p, normal: billow_n, pin, top: out_top, size, fan: fans.unwrap_or_default(), pleats, depth }))
+    Some((fine, Billow { rest: out_p, normal: billow_n, pin, top: out_top, size, fan: fans.unwrap_or_default(), pleats, depth, smooth }))
+}
+
+/// The plane a sail's points lie in: the direction they spread least along (the smallest axis of their covariance, by inverse
+/// iteration), or None for fewer than three points or a single point.
+fn plane_normal(points: &[Vec3]) -> Option<Vec3> {
+    if points.len() < 3 {
+        return None;
+    }
+    let c = points.iter().copied().sum::<Vec3>() / points.len() as f32;
+    let mut m = Mat3::ZERO;
+    for q in points {
+        let d = *q - c;
+        m += Mat3::from_cols(d * d.x, d * d.y, d * d.z);
+    }
+    let trace = m.x_axis.x + m.y_axis.y + m.z_axis.z;
+    if trace <= 1e-12 {
+        return None;
+    }
+    let inv = (m + Mat3::from_diagonal(Vec3::splat(1e-6 * trace))).inverse();
+    let mut v = Vec3::new(0.31, 0.53, 0.79).normalize();
+    for _ in 0..32 {
+        v = (inv * v).try_normalize()?;
+    }
+    Some(v)
+}
+
+/// Not retail (`smooth`): each cut vertex's pin (0 on its sail's outline, rising smoothly to 1 in its middle, times the sail's
+/// size over the mesh's) and the one outward axis its sail bellies along, from positions only, so coincident copies (wedge
+/// seams, the two sides of a two-sided sail) always agree. Each fan is a sail of its own here (fans can touch, and then share a
+/// `piece`): a fan point's pin follows its place in the fan (0 at the hub, the rim and the straight edge) and its pleats take
+/// the fan's size share (`FanPoint::scale`). `piece` is each vertex's sail (`sail_of`), `drawn` its shading normal, `size` the
+/// mesh's (`Billow::size`).
+fn smooth_cloth(pos: &[Vec3], drawn: &[Vec3], piece: &[usize], fans: &mut [Option<FanPoint>], size: f32) -> (Vec<f32>, Vec<Vec3>) {
+    use std::collections::{HashMap, HashSet};
+    use std::f32::consts::PI;
+    struct Sheet {
+        points: Vec<Vec3>,
+        seen: HashSet<[i64; 3]>,
+        drawn: Vec3,
+        count: f32,
+        /// A point on the mast its fan slides onto, if it has one.
+        mast: Option<Vec3>,
+    }
+    // a sheet is a fan (by its pivot), or the cloth of a piece that is not in a fan
+    let sheet: Vec<(usize, Option<[u32; 3]>)> = (0..pos.len()).map(|i| (piece[i], fans[i].map(|f| f.pivot.to_array().map(f32::to_bits)))).collect();
+    let mut sheets: HashMap<(usize, Option<[u32; 3]>), Sheet> = HashMap::new();
+    for (i, q) in pos.iter().enumerate() {
+        let s = sheets.entry(sheet[i]).or_insert_with(|| Sheet { points: vec![], seen: HashSet::new(), drawn: Vec3::ZERO, count: 0.0, mast: None });
+        if s.seen.insert(coincident_key(*q)) {
+            s.points.push(*q);
+        }
+        (s.drawn, s.count) = (s.drawn + drawn[i], s.count + 1.0);
+        if let Some(f) = fans[i].filter(|f| f.to_mast != Vec3::ZERO) {
+            s.mast.get_or_insert(f.pivot + f.to_mast);
+        }
+    }
+    // each sail's plane, its in-plane box (for cloth that is not a fan) and its share of the mesh's size
+    struct Frame {
+        axis: Vec3,
+        e1: Vec3,
+        e2: Vec3,
+        lo: Vec2,
+        hi: Vec2,
+        share: f32,
+        decided: bool,
+    }
+    let mut frames: HashMap<(usize, Option<[u32; 3]>), Frame> = HashMap::new();
+    for (&k, s) in &sheets {
+        let (lo, hi) = s.points.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), q| (lo.min(*q), hi.max(*q)));
+        let extent = (hi - lo).length();
+        let centre = s.points.iter().copied().sum::<Vec3>() / s.points.len().max(1) as f32;
+        let mut axis = plane_normal(&s.points).or_else(|| s.drawn.try_normalize()).unwrap_or(Vec3::Z);
+        // outward: away from the mast, when the sail hangs off one by more than a sliver
+        let away = s.mast.map(|m| centre - m).filter(|a| a.dot(axis).abs() > 0.02 * extent);
+        if let Some(a) = away
+            && a.dot(axis) < 0.0
+        {
+            axis = -axis;
+        }
+        let up = Vec3::Y - axis * axis.y;
+        let e1 = if up.length_squared() > 0.05 { up.normalize() } else { (Vec3::X - axis * axis.x).normalize_or(Vec3::X) };
+        let e2 = axis.cross(e1);
+        let flat = |q: &Vec3| Vec2::new(q.dot(e1), q.dot(e2));
+        let (blo, bhi) = s.points.iter().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), q| (lo.min(flat(q)), hi.max(flat(q))));
+        frames.insert(k, Frame { axis, e1, e2, lo: blo, hi: bhi, share: (extent / size.max(1e-6)).min(1.0), decided: away.is_some() });
+    }
+    // sails with no mast to go by belly the way the ones that have one do, else the way their faces mostly look, else +z
+    let reference = frames.values().filter(|f| f.decided).map(|f| f.axis).sum::<Vec3>().normalize_or_zero();
+    let mut keys: Vec<(usize, Option<[u32; 3]>)> = frames.keys().copied().collect();
+    keys.sort_unstable();
+    for k in keys {
+        let s = &sheets[&k];
+        let f = frames.get_mut(&k).expect("a frame per sheet");
+        if f.decided {
+            continue;
+        }
+        let a = f.axis;
+        let by_faces = s.drawn.dot(a);
+        let flip = if reference.dot(a).abs() > 0.1 {
+            reference.dot(a) < 0.0
+        } else if by_faces.abs() > 0.25 * s.count {
+            by_faces < 0.0
+        } else {
+            (a.z, a.y, a.x) < (0.0, 0.0, 0.0)
+        };
+        if flip {
+            f.axis = -a;
+            f.e2 = -f.e2;
+            (f.lo.y, f.hi.y) = (-f.hi.y, -f.lo.y);
+        }
+    }
+    let mut pin = vec![0.0; pos.len()];
+    let mut axis = vec![Vec3::Z; pos.len()];
+    for (i, q) in pos.iter().enumerate() {
+        let f = &frames[&sheet[i]];
+        let (shape, dir) = match &mut fans[i] {
+            Some(p) => {
+                p.scale = f.share;
+                ((PI * p.span).sin() * (PI * p.rim.min(1.0)).sin(), if p.n.dot(f.axis) < 0.0 { -p.n } else { p.n })
+            }
+            None => {
+                let t = (Vec2::new(q.dot(f.e1), q.dot(f.e2)) - f.lo) / (f.hi - f.lo).max(Vec2::splat(1e-6));
+                ((PI * t.x.clamp(0.0, 1.0)).sin() * (PI * t.y.clamp(0.0, 1.0)).sin(), f.axis)
+            }
+        };
+        pin[i] = shape.max(0.0) * f.share;
+        axis[i] = dir;
+    }
+    (pin, axis)
 }
 
 /// The fan a sail makes: its pivot (where the ribs meet), plane and span.
@@ -772,12 +986,26 @@ impl FanSail {
     /// fan sail is a half disc: its straight edge (the yard under the main sail, the spar beside a side sail) is the diameter,
     /// the two vertices farthest apart, and the ribs meet at the hub in its middle. The fan closes from both sides onto its
     /// middle rib: the main sail folds up against the mast, the side sails close to a horizontal line.
+    #[cfg(test)]
     fn new(verts: &[(Vec3, Vec3)], hub: Vec3) -> Option<FanSail> {
+        Self::new_with(verts, hub, false)
+    }
+
+    /// `new`. With `smooth` (Not retail), a two-sided fan, whose faces' normals cancel when summed, takes the plane its points
+    /// lie in instead of whatever the sum leaves (or no fan at all when they cancel exactly).
+    fn new_with(verts: &[(Vec3, Vec3)], hub: Vec3, smooth: bool) -> Option<FanSail> {
         // a fan has many wedges; a handful of triangles about a point is a jib or a scrap: it keeps the roller fold
         if verts.len() < MIN_FAN_VERTS {
             return None;
         }
-        let n = verts.iter().map(|v| v.1).sum::<Vec3>().normalize_or_zero();
+        let sum = verts.iter().map(|v| v.1).sum::<Vec3>();
+        let mass = verts.iter().map(|v| v.1.length()).sum::<f32>();
+        let n = if smooth && sum.length() <= 0.25 * mass {
+            let points: Vec<Vec3> = verts.iter().map(|v| v.0).collect();
+            plane_normal(&points).unwrap_or(Vec3::ZERO)
+        } else {
+            sum.normalize_or_zero()
+        };
         if n == Vec3::ZERO {
             return None;
         }
@@ -821,7 +1049,19 @@ impl FanSail {
         let radius = d.length();
         let angle = if radius > 1e-4 { d.dot(self.e2).atan2(d.dot(self.e1)) } else { self.closed };
         let shut = d.try_normalize().map_or(Quat::IDENTITY, |dir| Quat::from_rotation_arc(dir, self.target));
-        FanPoint { pivot: self.pivot, n: self.n, span: ((angle - self.min) / (self.max - self.min)).clamp(0.0, 1.0), rim: radius / self.rim, rest: d, shut, to_mast: self.to_mast }
+        FanPoint {
+            pivot: self.pivot,
+            n: self.n,
+            span: ((angle - self.min) / (self.max - self.min)).clamp(0.0, 1.0),
+            rim: radius / self.rim,
+            rest: d,
+            shut,
+            to_mast: self.to_mast,
+            target: self.target,
+            radius: self.rim,
+            cap: 0.0,
+            scale: 1.0,
+        }
     }
 }
 
@@ -851,7 +1091,15 @@ fn fan_amount(amount: f32, start: f32, peak: f32) -> f32 {
 /// the cloth between the ribs waves smoothly out of the plane (`pleats` ribs, `depth` units at the rim) as it closes.
 fn fanned(p: &FanPoint, amount: f32, pleats: f32, depth: f32) -> Vec3 {
     let tri = (p.span * pleats * std::f32::consts::TAU).sin();
-    p.pivot + p.to_mast * amount + Quat::IDENTITY.slerp(p.shut, amount) * p.rest + p.n * (depth * amount * p.rim * tri)
+    p.pivot + p.to_mast * amount + Quat::IDENTITY.slerp(p.shut, amount) * p.rest + p.n * (pleat_depth(p, amount, depth) * p.rim * tri)
+}
+
+/// How far the pleats wave out at the rim (mesh units) with the fan `amount` shut: `depth` (the profile's, in mesh units)
+/// times the fan's size share (1 unless `smooth`), and with `smooth` never more than the narrowing fan keeps under
+/// `PLEAT_SLOPE` (`FanPoint::cap`).
+fn pleat_depth(p: &FanPoint, amount: f32, depth: f32) -> f32 {
+    let d = depth * p.scale * amount;
+    if p.cap > 0.0 { d.min(p.cap * (1.0 - amount).max(0.0)) } else { d }
 }
 
 /// Where the fans of one sail mesh close to. A main sail (middle rib pointing up) folds inward and upward onto its mast and

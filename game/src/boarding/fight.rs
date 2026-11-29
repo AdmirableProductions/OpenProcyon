@@ -1,5 +1,6 @@
 //! The boarding fight: boarders, messages, casualties per tick and capture.
 use super::*;
+use bevy::math::ops;
 
 /// What the menu and the AI need to know about boarding; the original's boarding tests in one place.
 #[derive(SystemParam)]
@@ -10,7 +11,6 @@ pub struct Boarders<'w, 's> {
     fighters: Query<'w, 's, (Entity, &'static Boarding)>,
     grapples: Query<'w, 's, (Entity, &'static Grapple)>,
     ships: Query<'w, 's, (&'static Ship, &'static Health, Option<&'static crate::combat::GunStates>)>,
-    player: Query<'w, 's, Entity, With<crate::commands::Commander>>,
     abandoned: Query<'w, 's, (), With<crate::lifeboats::Abandoned>>,
     lib: Res<'w, Library>,
     table: crate::alliance::Hostility<'w>,
@@ -79,9 +79,6 @@ impl Boarders<'_, '_> {
     pub fn grappling(&self, grappler: Entity, target: Entity) -> bool {
         self.grapples.iter().any(|(_, g)| g.grappler == grappler && g.target == target)
     }
-    pub fn me(&self) -> Option<Entity> {
-        self.player.single().ok()
-    }
     /// Not retail: the crew of `e` left it (`OP Abandon Ship`).
     pub fn abandoned(&self, e: Entity) -> bool {
         self.abandoned.contains(e)
@@ -107,6 +104,8 @@ const CREW_LINES: [(&str, &[&str]); 11] = [
 ];
 /// PROVISIONAL: the Navy human-male first mate speaks (as the helmsman does), the event picked by meaning rather than the original's id;
 /// `r` (0..1) picks between a line's variants.
+/// Plays a crew line on this machine. `r` picks among the line's takes and comes from a cosmetic generator (`Local<Rng>`), never the
+/// battle one: the original's speech dispatch draws from its front-end generator, and each machine speaks for its own ship (#699).
 pub(super) fn say(commands: &mut Commands, assets: Option<&AssetServer>, event: &str, r: f32) {
     let (Some(assets), Some((_, files))) = (assets, CREW_LINES.iter().find(|l| l.0 == event)) else { return };
     commands.spawn((
@@ -124,12 +123,20 @@ fn end_fight(commands: &mut Commands, e: Entity, fx: &[Entity]) {
     commands.entity(e).remove::<Boarding>();
 }
 
-pub(super) fn handle_messages(mut msgs: MessageReader<BoardMsg>, mut commands: Commands, assets: Option<Res<AssetServer>>, mut rng: ResMut<SimRng>, boarders: Boarders) {
-    let me = boarders.me();
+#[allow(clippy::too_many_arguments)]
+pub(super) fn handle_messages(
+    mut msgs: MessageReader<BoardMsg>,
+    mut commands: Commands,
+    assets: Option<Res<AssetServer>>,
+    mut rng: ResMut<SimRng>,
+    mut voice: Local<crate::combat::Rng>,
+    boarders: Boarders,
+    local: Query<Entity, With<PlayerShip>>,
+) {
+    let me = local.single().ok();
     for m in msgs.read() {
         match *m {
-            BoardMsg::Board { boarder, target } => {
-                let Some(b) = boarder.or(me) else { continue };
+            BoardMsg::Board { boarder: b, target } => {
                 if !boarders.can_board(b, target) {
                     continue;
                 }
@@ -138,23 +145,20 @@ pub(super) fn handle_messages(mut msgs: MessageReader<BoardMsg>, mut commands: C
                 info!("boarding: {b} boards {target} (attack {} against defend {}, a casualty every {tick:.2}s)", bt.strength.attack, tt.strength.defend);
                 commands.entity(b).insert(Boarding { target, interval: tick, since: 0.0, live: false, fx: vec![] });
             }
-            BoardMsg::Unboard { boarder } => {
-                let Some(b) = boarder.or(me) else { continue };
+            BoardMsg::Unboard { boarder: b } => {
                 if let Some((_, f)) = boarders.fighters.iter().find(|(e, _)| *e == b) {
                     end_fight(&mut commands, b, &f.fx);
                     if Some(b) == me {
-                        say(&mut commands, assets.as_deref(), "retreat", rng.f());
+                        say(&mut commands, assets.as_deref(), "retreat", voice.f());
                     }
                 }
             }
-            BoardMsg::Grapple { grappler, target } => {
-                let Some(g) = grappler.or(me) else { continue };
+            BoardMsg::Grapple { grappler: g, target } => {
                 if g != target && boarders.can_grapple(g) && !boarders.grappling(g, target) && boarders.hostile(g, target) && boarders.ships.contains(target) {
                     commands.entity(g).insert(GrappleOrder(target));
                 }
             }
-            BoardMsg::Ungrapple { grappler } => {
-                let Some(g) = grappler.or(me) else { continue };
+            BoardMsg::Ungrapple { grappler: g } => {
                 commands.entity(g).remove::<GrappleOrder>();
                 for (h, _) in boarders.grapples.iter().filter(|(_, gr)| gr.grappler == g) {
                     commands.entity(h).despawn();
@@ -182,7 +186,7 @@ pub(super) fn set_flags(mut msgs: MessageReader<BoardMsg>, mut flags: Query<&mut
 
 /// A chance per tick (0.033 s) turned into one for a frame of `dt` seconds.
 pub(super) fn per_tick(chance: f32, dt: f32) -> f32 {
-    1.0 - (1.0 - chance).powf(dt / crate::TICK_SECS)
+    1.0 - ops::powf(1.0 - chance, dt / crate::TICK_SECS)
 }
 
 /// Runs the casualties of every fight and ends those whose conditions lapsed.
@@ -190,21 +194,22 @@ pub(super) fn fights(
     mut commands: Commands,
     time: Res<Time>,
     lib: Res<Library>,
-    mut rng: ResMut<SimRng>,
+    (mut rng, mut voice): (ResMut<SimRng>, Local<crate::combat::Rng>),
     assets: Option<Res<AssetServer>>,
     fxl: Option<Res<FxLib>>,
     mut sfx: MessageWriter<Sfx>,
-    table: crate::alliance::Hostility,
+    (players, members, table): (Option<Res<crate::commands::Players>>, Query<&crate::ship::FleetMember>, crate::alliance::Hostility),
     mut settled: MessageWriter<Settled>,
     mut fighters: Query<(Entity, &mut Boarding)>,
     grapples: Query<(Entity, &Grapple)>,
-    player: Query<Entity, With<crate::commands::Commander>>,
+    local: Query<Entity, With<PlayerShip>>,
     mut things: Query<(&Transform, Option<&Ship>, Option<&Drift>, &mut Boardable, Option<&Health>, Option<&MissionShip>, Option<&MissionBase>, Option<&crate::combat::BaseSide>)>,
     spawn_order: Query<&crate::scenario::SpawnIndex>,
 ) {
-    let (dt, me) = (time.delta_secs(), player.single().ok());
-    // In the boarders' spawn order: every fight draws from the shared `SimRng` (its casualty coin, the crew's lines), and two fights at
-    // once must draw in the same order on every run, not in query order (#369).
+    // `me` is the local player's ship, for the crew's lines only (cosmetic, `voice`).
+    let (dt, me) = (time.delta_secs(), local.single().ok());
+    // In the boarders' spawn order: every fight draws its casualty coin from the shared `SimRng`, and two fights at once must draw in
+    // the same order on every run, not in query order (#369).
     let order = crate::scenario::in_spawn_order(&spawn_order, fighters.iter().map(|(e, _)| e), |e| *e);
     let mut walk = fighters.iter_many_mut(&order);
     while let Some(item) = walk.fetch_next() {
@@ -224,7 +229,7 @@ pub(super) fn fights(
             info!("boarding: {b} breaks off {t} (hostile {hostile}, joined {joined}, surface {surface:.1}, relative speed {rel:.1})");
             end_fight(&mut commands, b, &f.fx);
             if Some(b) == me {
-                say(&mut commands, assets.as_deref(), "retreat", rng.f());
+                say(&mut commands, assets.as_deref(), "retreat", voice.f());
             }
             continue;
         }
@@ -249,13 +254,13 @@ pub(super) fn fights(
                 Some(if ti.1.is_some() { "boarding_party" } else { "landing_party" })
             } else if Some(t) == me {
                 Some("repell_boarders")
-            } else if ti.1.is_some_and(|s| table.with_human(s.side)) {
+            } else if ti.1.is_some() && local_owns(players.as_deref(), ti.5, members.get(t).ok()) {
                 Some("own_ship_boarded")
             } else {
                 None
             };
             if let Some(line) = line {
-                say(&mut commands, assets.as_deref(), line, rng.f());
+                say(&mut commands, assets.as_deref(), line, voice.f());
             }
         }
         f.since += dt;
@@ -278,23 +283,23 @@ pub(super) fn settled(
     mut msgs: MessageReader<Settled>,
     mut commands: Commands,
     assets: Option<Res<AssetServer>>,
-    mut rng: ResMut<SimRng>,
+    mut voice: Local<crate::combat::Rng>,
     mut sfx: MessageWriter<Sfx>,
     mut captured: MessageWriter<Captured>,
     mut things: Query<(Option<&mut Ship>, Option<&mut MissionShip>, Option<&mut MissionBase>, &mut Boardable, Option<&mut crate::combat::BaseFlag>)>,
-    (members, spawn_order): (Query<&crate::ship::FleetMember>, Query<&crate::scenario::SpawnIndex>),
+    (members, spawn_order, players): (Query<&crate::ship::FleetMember>, Query<&crate::scenario::SpawnIndex>, Option<Res<crate::commands::Players>>),
     grapples: Query<(Entity, &Grapple)>,
     mut mission: Option<ResMut<Mission>>,
 ) {
     for s in msgs.read() {
         let Ok([(bship, bms, _, bflag, _), (tship, tms, tbase, mut tflag, tbanner)]) = things.get_many_mut([s.boarder, s.target]) else { continue };
         let side_of = |ship: &Option<Mut<Ship>>| ship.as_ref().map(|x| x.side);
-        let (ours, theirs, is_ship) = (
-            side_of(&bship) == Some(Side::Player),
-            side_of(&tship) == Some(Side::Player) || (tship.is_none() && side_of(&bship).is_some_and(|s| s != Side::Player)),
-            tship.is_some(),
-        );
-        let r = rng.f();
+        // The crew speaks only for the local player's ships (#719): its boarder won or lost, or its ship (or, PROVISIONAL, a base it was
+        // not boarding) was the target.
+        let mine = |ms: &Option<Mut<MissionShip>>, e: Entity| local_owns(players.as_deref(), ms.as_deref(), members.get(e).ok());
+        let ours = bship.is_some() && mine(&bms, s.boarder);
+        let (theirs, is_ship) = (if tship.is_some() { mine(&tms, s.target) } else { !ours && bship.is_some() }, tship.is_some());
+        let r = voice.f();
         match s.outcome {
             Outcome::Won => {
                 let owner = |ms: &Option<Mut<MissionShip>>, mb: &Option<Mut<MissionBase>>, ship: &Option<Mut<Ship>>| -> crate::names::Owner {
@@ -303,9 +308,9 @@ pub(super) fn settled(
                         .or_else(|| mb.as_ref().map(|m| m.owner.as_str().into()))
                         .unwrap_or_else(|| if side_of(ship) == Some(Side::Player) { "Player".into() } else { "Enemy".into() })
                 };
-                // A captor without a rules name (a skirmish fleet without a map script) captures under its fleet's owner.
+                // A captor or a captured ship without a rules name (a skirmish fleet without a map script) goes by its fleet's owner.
                 let by = members.get(s.boarder).ok().filter(|_| bms.is_none()).map_or_else(|| owner(&bms, &None, &bship), |m| m.0.clone());
-                let victim = owner(&tms, &tbase, &tship);
+                let victim = members.get(s.target).ok().filter(|_| tms.is_none() && tbase.is_none()).map_or_else(|| owner(&tms, &tbase, &tship), |m| m.0.clone());
                 info!("boarding: {} captured {}", by, victim);
                 captured.write(Captured { by: by.clone(), victim: victim.to_string(), unit: s.target });
                 if let Some(mut m) = tms {
@@ -351,5 +356,33 @@ pub(super) fn settled(
             Outcome::Lost if theirs => say(&mut commands, assets.as_deref(), "boarding_repelled", r),
             _ => {}
         }
+    }
+}
+
+/// Whether a ship belongs to the player this machine plays: its mission owner, else its fleet's, is `Players.local`'s. The boarding
+/// crew lines are spoken only for the local player's ships (#719); cosmetic, nothing in the simulation reads it. Without a players table
+/// (unit tests) nobody's.
+fn local_owns(players: Option<&crate::commands::Players>, ms: Option<&MissionShip>, member: Option<&crate::ship::FleetMember>) -> bool {
+    let Some(local) = players.and_then(|p| p.list.get(&p.local)) else { return false };
+    ms.map(|m| &m.owner).or(member.map(|m| &m.0)) == Some(&local.owner)
+}
+
+#[cfg(test)]
+mod local_owner_tests {
+    use super::*;
+
+    /// #719: only the local player's ships speak; with two humans, the other human's ship is silent here, and without a players table
+    /// nobody's ship speaks.
+    #[test]
+    fn the_crew_speaks_only_for_the_local_players_ships() {
+        use crate::commands::{Player, PlayerId, Players};
+        let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
+        let mut players = Players { list: [(PlayerId(0), human("A", Side::Player)), (PlayerId(1), human("B", Side(1)))].into(), local: PlayerId(1) };
+        let member = |o: &str| crate::ship::FleetMember(o.into(), 0);
+        assert!(local_owns(Some(&players), None, Some(&member("B"))) && !local_owns(Some(&players), None, Some(&member("A"))));
+        players.local = PlayerId(0);
+        assert!(local_owns(Some(&players), None, Some(&member("A"))));
+        assert!(!local_owns(None, None, Some(&member("A"))), "no table: nobody's");
+        assert!(!local_owns(Some(&players), None, None), "a ship of no player");
     }
 }

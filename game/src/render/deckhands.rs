@@ -28,6 +28,7 @@
 //! PROVISIONAL (a prototype): straight-line walking along the lanes (no avoidance beyond the lane offset), no blending between clips;
 //! the distances and times of the behaviour below are eyeballed.
 
+use bevy::math::ops;
 use std::collections::{HashMap, VecDeque};
 
 use bevy::asset::RenderAssetUsages;
@@ -136,7 +137,7 @@ const PER_SCENERY: usize = 150;
 /// posts and work places are always manned, and a ship with shrouds keeps one wanderer per shroud to go aloft; the count only sizes the
 /// wanderers.
 fn headcount(deck: f32) -> usize {
-    (deck.max(0.0) / HEADCOUNT_DECK_UNIT).powf(HEADCOUNT_EXPONENT).round().max(1.0) as usize
+    ops::powf(deck.max(0.0) / HEADCOUNT_DECK_UNIT, HEADCOUNT_EXPONENT).round().max(1.0) as usize
 }
 
 /// One outfit: the colours of a figure's slots (linear rgb), worn by a race's crews; `officer` outfits go to the posts.
@@ -719,7 +720,7 @@ fn stop_spot(to: Vec3, before: Vec3, rng: &mut u64) -> Vec3 {
     let a = rand(rng) * std::f32::consts::TAU;
     let r = rand(rng).sqrt() * STOP_SCATTER;
     let back = (before - to).with_y(0.0).normalize_or_zero() * rand(rng) * STOP_SCATTER * 0.5;
-    to + Vec3::new(a.cos() * r, 0.0, a.sin() * r) + back
+    to + Vec3::new(ops::cos(a) * r, 0.0, ops::sin(a) * r) + back
 }
 
 /// The point a walker aims for on the way to `next`: `side` units to the right of the lane `from` -> `next` (forward is -z, right +x).
@@ -948,7 +949,7 @@ fn drive(
     mut commands: Commands,
     kit: Option<Res<Kit>>,
     time: Res<Time>,
-    (outcome, table): (Option<Res<Outcome>>, crate::alliance::Hostility),
+    (outcome, table): (Option<Res<Outcome>>, crate::alliance::Viewer),
     camera: Option<Single<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>>,
     frames: Query<&GlobalTransform>,
     mut ships: Query<(Option<&Ship>, Option<&Health>, Option<&GunStates>, &mut Crew)>,
@@ -976,7 +977,7 @@ fn drive(
             crew.alarm = ALARM;
         }
         crew.alarm = (crew.alarm - dt).max(0.0);
-        let cheer = won && ship.is_none_or(|s| table.with_human(s.side));
+        let cheer = won && ship.is_none_or(|s| table.friendly(s.side));
 
         // the headcount follows the hull: a share stays standing till the end, all fall when the ship goes
         let alive_count = crew.hands.len() - crew.fallen;

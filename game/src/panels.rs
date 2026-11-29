@@ -14,8 +14,10 @@ use crate::{Library, PlayerShip, Ship};
 pub const REF_H: f32 = 960.0;
 
 /// Scale from the 960-pixel-high reference layout to this window: every HUD size is multiplied by it.
+/// Never zero: a minimised window reports a height of 0 on Windows, and a zero scale made layouts that divide by it (the window
+/// width in reference px) infinite, which panicked in UI layout (#703).
 pub fn hud_scale(window: &Window) -> f32 {
-    window.height() / REF_H
+    window.height().max(1.0) / REF_H
 }
 
 /// Size of full-screen message text (the end line, "Loading...") at `MESSAGE_TEXT_REF_H` window height.
@@ -25,7 +27,7 @@ pub const MESSAGE_TEXT_REF_H: f32 = 1080.0;
 
 /// Message text size in pixels for this window.
 pub fn message_text_size(window: &Window) -> f32 {
-    MESSAGE_TEXT_PX * window.height() / MESSAGE_TEXT_REF_H
+    MESSAGE_TEXT_PX * window.height().max(1.0) / MESSAGE_TEXT_REF_H
 }
 pub const MAX_CONTACTS: usize = 16;
 /// Radar range in world units mapped to the disk's radius: retail draws ships out to ~153 units (0.297 px per unit on a 45.6 px disk)
@@ -132,9 +134,9 @@ pub fn banner_allowed(destroyed: bool, mission_visible: bool, seen: bool, hud_of
 #[allow(clippy::too_many_arguments)]
 fn decide_world_marks(
     mut marks: ResMut<WorldMarks>,
-    target: Res<combat::Target>,
+    command: Query<&crate::ship::TargetSlot, With<crate::PlayerShip>>,
     fleets: Res<crate::ship::Fleets>,
-    pilots: Query<&crate::ship::FleetPilot>,
+    pilots: Query<&crate::ship::TargetSlot, With<crate::ship::FleetPilot>>,
     ships: Query<(Entity, &Health, Option<&crate::campaign::MissionShip>), With<Ship>>,
     animals: Query<&crate::environment::SpaceAnimal>,
     sensors: Res<crate::environment::Sensors>,
@@ -148,9 +150,10 @@ fn decide_world_marks(
         }
     }
     if !hud_off {
-        let ordered = fleets.selected.map(|e| (pilots.get(e).ok().and_then(|p| p.target), ships.get(e).ok().and_then(|s| s.2.and_then(|m| m.ordered))));
+        let ordered = fleets.selected.map(|e| (pilots.get(e).ok().and_then(|s| s.ordered()).map(|o| o.0), ships.get(e).ok().and_then(|s| s.2.and_then(|m| m.ordered))));
         let (pilot, mission_target) = ordered.unwrap_or((None, None));
-        next.reticle = reticle_target(fleets.direct(), target.0, pilot, mission_target).filter(|&e| {
+        let manual = command.single().ok().and_then(crate::ship::TargetSlot::ordered).map(|o| o.0);
+        next.reticle = reticle_target(fleets.direct(), manual, pilot, mission_target).filter(|&e| {
             let shown = match ships.get(e) {
                 Ok((_, h, ms)) => !h.destroyed && ms.is_none_or(|m| m.visible),
                 Err(_) => animals.get(e).is_ok_and(|a| a.visible),
@@ -493,7 +496,7 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(PreUpdate, name_toggle)
         .add_systems(Update, (fleet_model, update_visibility, update_contacts, update_docking_status, talking_head, pause_button, speed_button).chain().in_set(HudSet))
-        .add_systems(Update, decide_world_marks.in_set(HudSet).run_if(resource_exists::<combat::Target>));
+        .add_systems(Update, decide_world_marks.in_set(HudSet).run_if(resource_exists::<combat::ArmedBank>));
 }
 
 /// `N` toggles the ship-name banners.
@@ -598,7 +601,7 @@ fn update_contacts(
     mission: Option<Res<crate::campaign::Mission>>,
     player: Single<&Transform, With<PlayerShip>>,
     others: Query<(Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>), Without<PlayerShip>>,
-    (sensors, table): (Res<crate::environment::Sensors>, crate::alliance::Hostility),
+    (sensors, table): (Res<crate::environment::Sensors>, crate::alliance::Viewer),
     mut q: Query<(&Contact, &mut Node, &mut Visibility)>,
 ) {
     let Some(radar) = radar else { return };
@@ -611,7 +614,7 @@ fn update_contacts(
         others
             .iter()
             .filter(|_| on)
-            .filter(|(e, sh, h, _, ms)| table.with_human(sh.side) == friendly && !h.destroyed && ms.is_none_or(|m| m.visible) && sensors.player_sees(*e, mission.as_deref()))
+            .filter(|(e, sh, h, _, ms)| table.friendly(sh.side) == friendly && !h.destroyed && ms.is_none_or(|m| m.visible) && sensors.player_sees(*e, mission.as_deref()))
             .map(|(_, _, _, tf, _)| {
                 let l = inv * (tf.translation - player.translation);
                 Vec2::new(l.x, -l.z) / RADAR_RANGE
@@ -667,7 +670,7 @@ pub fn hud_input(
     mouse: Res<ButtonInput<MouseButton>>,
     mut toggles: ResMut<Toggles>,
     mut ui: ResMut<UiClick>,
-    ship: Single<(Entity, &Ship, Option<&GunStates>), With<PlayerShip>>,
+    ship: Single<(Entity, &Ship, Option<&GunStates>, Option<&combat::ManualFire>), With<PlayerShip>>,
     solid: Query<&Interaction, With<Solid>>,
     toggle: Query<&Interaction, With<ToggleButton>>,
     panic: Query<&Interaction, With<PanicButton>>,
@@ -675,7 +678,7 @@ pub fn hud_input(
     mut focus: HudFocus,
     guns: Query<(&GunButton, &Interaction)>,
     lib: Res<Library>,
-    mut target: ResMut<combat::Target>,
+    mut armed: ResMut<combat::ArmedBank>,
     visible: Query<&Visibility, With<HudRoot>>,
     mut orders: crate::commands::Orders,
 ) {
@@ -695,6 +698,11 @@ pub fn hud_input(
     }
     if ((click && panic.iter().any(crate::pointer::over)) || (shown && binds.just_pressed(&keys, Act::PanicFire))) && focus.fleets.as_ref().is_none_or(|f| f.direct()) {
         orders.send(crate::commands::Kind::PanicFire { ship: ship.0 });
+    }
+    // Not retail: auto fire on and off (A by default; off, the original's way, unless switched on).
+    if shown && binds.just_pressed(&keys, Act::AutoFire) && focus.fleets.as_ref().is_none_or(|f| f.direct()) {
+        let on = ship.3.is_some_and(|f| f.auto);
+        orders.send(crate::commands::Kind::AutoFire { ship: ship.0, on: !on });
     }
     if click && ship_icon.iter().any(crate::pointer::over) {
         if let Some(f) = focus.fleets.as_mut() {
@@ -720,13 +728,17 @@ pub fn hud_input(
     }
     if click && focus.fleets.as_ref().is_none_or(|f| f.direct()) {
         // Clicking an indirect bank's icon arms it (again to disarm); the next map click is its shot. Arming is the player's own
-        // input state; dropping a shot not fired yet is an order.
-        let (me, ship, equipped) = *ship;
+        // input state; dropping a shot not fired yet is an order. Clicking any other bank's icon fires that bank once at the ship's
+        // target (the manual: "a bank icon fires only that bank", docs/re/hud.md).
+        let (me, ship, equipped, _) = *ship;
         let class = &lib.classes[ship.class];
         for (GunButton(bank), _) in guns.iter().filter(|(_, i)| crate::pointer::over(i)) {
             let indirect = class.mounts.iter().enumerate().any(|(i, m)| m.bank == *bank && combat::is_indirect(&lib, equipped.map_or(m.gun.as_str(), |g| g.gun(i))));
-            target.2.armed = if indirect && target.2.armed != Some(*bank) { Some(*bank) } else { None };
+            armed.0 = if indirect && armed.0 != Some(*bank) { Some(*bank) } else { None };
             orders.send(crate::commands::Kind::Lob { ship: me, shot: None });
+            if !indirect {
+                orders.send(crate::commands::Kind::FireBank { ship: me, bank: *bank });
+            }
         }
     }
     if flip {
@@ -804,8 +816,15 @@ impl PauseClaim {
 
 /// PAUSE button: a click toggles simulation pause (the Pause key does the same, `view.rs`).
 #[allow(deprecated)] // Interaction, see pointer.rs
-fn pause_button(mouse: Res<ButtonInput<MouseButton>>, mut vtime: ResMut<Time<Virtual>>, q: Query<&Interaction, With<PauseButton>>, mission: Option<Res<crate::campaign::Mission>>) {
-    if !cinematic(mission.as_deref()) && mouse.just_pressed(MouseButton::Left) && q.iter().any(crate::pointer::over) {
+fn pause_button(
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut vtime: ResMut<Time<Virtual>>,
+    q: Query<&Interaction, With<PauseButton>>,
+    mission: Option<Res<crate::campaign::Mission>>,
+    players: Option<Res<crate::commands::Players>>,
+) {
+    let allowed = !cinematic(mission.as_deref()) && crate::gametime::pausable(players.as_deref());
+    if allowed && mouse.just_pressed(MouseButton::Left) && q.iter().any(crate::pointer::over) {
         crate::toggle_pause(&mut vtime);
     }
 }
@@ -820,9 +839,11 @@ fn speed_button(
     mut labels: Query<&mut Text, With<SpeedLabel>>,
     mission: Option<Res<crate::campaign::Mission>>,
     control: Option<Res<SpeedControl>>,
+    players: Option<Res<crate::commands::Players>>,
 ) {
     let clicked = buttons.iter().find(|(_, i)| crate::pointer::over(i)).map(|(b, _)| *b);
-    if let (Some(b), Some(control)) = (clicked.filter(|_| !cinematic(mission.as_deref()) && mouse.just_pressed(MouseButton::Left)), control) {
+    let allowed = !cinematic(mission.as_deref()) && crate::gametime::pausable(players.as_deref()) && mouse.just_pressed(MouseButton::Left);
+    if let (Some(b), Some(control)) = (clicked.filter(|_| allowed), control) {
         let speed = vtime.relative_speed() * if b == SpeedButton::Faster { 2.0 } else { 0.5 };
         crate::set_game_speed(&mut vtime, &mut window, speed.clamp(1.0, control.max));
     }
@@ -845,7 +866,7 @@ pub fn input_app() -> (App, Entity) {
         .init_resource::<UiClick>()
         .init_resource::<ChatLog>()
         .init_resource::<crate::bindings::Bindings>()
-        .init_resource::<combat::Target>()
+        .init_resource::<combat::ArmedBank>()
         .init_resource::<crate::commands::Outbox>()
         .init_resource::<crate::commands::Clock>()
         .insert_resource(Library::load(crate::assets_dir()))
@@ -860,6 +881,17 @@ pub fn input_app() -> (App, Entity) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn a_minimised_window_keeps_hud_sizes_positive_and_finite() {
+        let window = Window { resolution: bevy::window::WindowResolution::new(1920, 0), ..default() };
+        let s = hud_scale(&window);
+        assert!(s > 0.0, "zero height still scales by a positive amount");
+        assert!((window.width() / s).is_finite(), "window width in reference px stays finite");
+        assert!(message_text_size(&window) > 0.0, "message text keeps a positive font size");
+        let gone = Window { resolution: bevy::window::WindowResolution::new(0, 0), ..default() };
+        assert!((gone.width() / hud_scale(&gone)).is_finite());
+    }
 
     #[test]
     fn the_chat_wheel_scrolls_by_notch_and_scale_and_the_thumb_follows() {
@@ -1117,7 +1149,8 @@ pub mod tests {
         app.add_systems(Update, crate::commands::apply_tick.after(hud_input));
         app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
         app.update();
-        assert!(app.world().resource::<combat::Target>().2.panic);
+        let panic = |app: &mut App| app.world_mut().query::<&combat::ManualFire>().single(app.world()).unwrap().panic;
+        assert!(panic(&mut app));
         assert_eq!(app.world().resource::<crate::Orbit>().focus, None, "ship icon returns the camera to the player");
         assert!(app.world().resource::<UiClick>().0);
         app.world_mut().entity_mut(root).insert(Visibility::Hidden);
@@ -1125,11 +1158,11 @@ pub mod tests {
         app.update();
         assert!(!app.world().resource::<UiClick>().0);
         assert!(app.world().resource::<Toggles>().weapons);
-        app.world_mut().resource_mut::<combat::Target>().2.panic = false;
+        app.world_mut().query::<&mut combat::ManualFire>().single_mut(app.world_mut()).unwrap().panic = false;
         app.world_mut().entity_mut(root).insert(Visibility::Inherited);
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyX);
         app.update();
-        assert!(app.world().resource::<combat::Target>().2.panic);
+        assert!(panic(&mut app));
     }
 
     #[test]
@@ -1187,6 +1220,31 @@ pub mod tests {
         assert_eq!(app.world().resource::<Time<Virtual>>().relative_speed(), 4.0, "pausing and resuming keep the speed setting");
     }
 
+    /// #369 phase 3 F: in a match the pause button and the speed buttons do nothing; every machine runs the battle at one pace.
+    #[test]
+    #[allow(deprecated)] // Interaction, see pointer.rs
+    fn in_a_match_the_pause_and_speed_buttons_do_nothing() {
+        let human = |owner: &str, side| crate::commands::Player { owner: owner.into(), side, human: true };
+        let players = crate::commands::Players {
+            list: [(crate::commands::PlayerId(0), human("Reds", crate::Side::Player)), (crate::commands::PlayerId(1), human("Blues", crate::Side::Enemy))].into(),
+            local: crate::commands::PlayerId(0),
+        };
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<MouseButton>>()
+            .insert_resource(SpeedControl { max: 16.0 })
+            .insert_resource(players)
+            .add_systems(Update, (pause_button, speed_button));
+        app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow));
+        app.world_mut().spawn((Interaction::Pressed, PauseButton));
+        app.world_mut().spawn((SpeedButton::Faster, Interaction::Pressed));
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        app.update();
+        let time = app.world().resource::<Time<Virtual>>();
+        assert!(!time.is_paused(), "the pause button does not pause a match");
+        assert_eq!(time.relative_speed(), 1.0, "the speed buttons do not change it");
+    }
+
     /// A world with the real sensor snapshot and sight pass feeding `decide_world_marks` (no assets: one synthetic hull class).
     /// Returns the app and the entities: player ship, fleet ship (pilot targets `enemy`), enemy, script-hidden, destroyed, out of sight, animal.
     struct MarkWorld {
@@ -1206,7 +1264,7 @@ pub mod tests {
         app.add_plugins(MinimalPlugins)
             .insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() })
             .init_resource::<crate::environment::Sensors>()
-            .init_resource::<combat::Target>()
+            .init_resource::<combat::ArmedBank>()
             .init_resource::<crate::ship::Fleets>()
             .init_resource::<WorldMarks>()
             .add_systems(
@@ -1231,7 +1289,8 @@ pub mod tests {
                 alive(),
                 at(10.0),
                 crate::ship::FleetMember("Player".into(), 1),
-                crate::ship::FleetPilot { target: Some(enemy), ..default() },
+                crate::ship::FleetPilot::default(),
+                crate::ship::TargetSlot::order(Some(enemy), None),
             ))
             .id();
         let hidden = world.spawn((Ship::new(0, enemy_side), alive(), at(25.0), mission_ship(false))).id();
@@ -1246,7 +1305,7 @@ pub mod tests {
     }
 
     fn marks(w: &mut MarkWorld, aimed: Option<Entity>) -> (Option<Entity>, Vec<Entity>) {
-        w.app.world_mut().resource_mut::<combat::Target>().0 = aimed;
+        w.app.world_mut().entity_mut(w.player).insert(crate::ship::TargetSlot::order(aimed, None));
         w.app.update();
         let m = w.app.world().resource::<WorldMarks>();
         let mut banners: Vec<_> = m.banners.iter().copied().collect();
@@ -1285,7 +1344,7 @@ pub mod tests {
         let (enemy, animal, far, fleet) = (w.enemy, w.animal, w.far, w.fleet);
         w.app.world_mut().resource_mut::<crate::ship::Fleets>().selected = Some(fleet);
         assert_eq!(marks(&mut w, Some(animal)).0, Some(enemy), "the fleet pilot's order wins over the player's aim");
-        w.app.world_mut().get_mut::<crate::ship::FleetPilot>(fleet).unwrap().target = Some(far);
+        *w.app.world_mut().get_mut::<crate::ship::TargetSlot>(fleet).unwrap() = crate::ship::TargetSlot::order(Some(far), None);
         assert_eq!(marks(&mut w, Some(enemy)).0, None, "an ordered target out of sight is not marked either");
     }
 

@@ -27,12 +27,13 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(OnEnter(Screen::Battle), (|mut cheats: ResMut<Cheats>| *cheats = Cheats::default(), |mut bare: ResMut<BareScript>| bare.0 = None))
         .add_systems(OnExit(Screen::Battle), (close_on_leaving, |mut dev: ResMut<DevView>| dev.reset()))
         // After the input systems and before anything reads the keys: while the console is open the game sees no keyboard or mouse.
-        .add_systems(PreUpdate, keys.after(bevy::input::InputSystems).run_if(in_state(Screen::Battle)).run_if(crate::menu::overlay_closed))
+        // Not in a match (#369 phase 3 F): a console command changes the battle outside the tick, on one machine only.
+        .add_systems(PreUpdate, keys.after(bevy::input::InputSystems).run_if(in_state(Screen::Battle)).run_if(crate::menu::overlay_closed).run_if(not(crate::commands::in_match)))
         .init_resource::<crate::rules::console::FrameStats>()
         .add_systems(Last, frame_stats)
         .add_systems(Update, free_camera.after(crate::camera).run_if(in_state(Screen::Battle)))
         // One dispatch for every singleplayer battle: what a command needs decides whether it runs (`Command::needs`), not which rules resource exists.
-        .add_systems(Update, (attach_ship_state, run).chain().after(update).run_if(in_state(Screen::Battle)));
+        .add_systems(Update, (attach_ship_state, run).chain().after(update).run_if(in_state(Screen::Battle)).run_if(not(crate::commands::in_match)));
 }
 
 /// Feeds the frame-rate counter from the real-time clock while it is shown.
@@ -152,7 +153,7 @@ pub(super) fn run(
     mut active: crate::rules::active::ActiveScriptMut,
     mut bare: ResMut<BareScript>,
     fleets: Option<Res<crate::ship::Fleets>>,
-    target: Res<Target>,
+    command: Query<&crate::ship::TargetSlot, With<crate::PlayerShip>>,
     lib: Res<Library>,
     mut orbit: ResMut<Orbit>,
     rocks: Query<(Entity, &Transform, &Asteroid), (Without<Ship>, Without<crate::environment::SpaceAnimal>)>,
@@ -204,7 +205,7 @@ pub(super) fn run(
         };
         let mut fx = vec![];
         let env = Env {
-            target: target.0,
+            target: command.single().ok().and_then(crate::ship::TargetSlot::ordered).map(|o| o.0),
             mission: mission_id.clone(),
             marks: marks_path(),
             word: line.split_whitespace().next().unwrap_or_default().to_lowercase(),

@@ -28,6 +28,15 @@ pub(super) fn end_line_id(outcome: Outcome, message: Option<&str>) -> Option<Str
     (outcome != Outcome::Playing).then(|| message.map_or_else(|| format!("IDGS_TPINGAMEMESSAGE_GAME_{}", if outcome == Outcome::Victory { "WON" } else { "LOST" }), str::to_string))
 }
 
+/// A battle starts undecided: no outcome, no end message and no end line. The end line and message of the last battle stay in their
+/// resources until something replaces them, and a map with end rules writes them only once it is decided, so without this the last
+/// battle's "Game Won!  Exiting..." showed over the next one.
+pub fn start_undecided(commands: &mut Commands) {
+    commands.insert_resource(Outcome::Playing);
+    commands.insert_resource(EndMessage::default());
+    commands.insert_resource(EndLine::default());
+}
+
 /// How often the original tests the battle's end rules: a pass runs once the game clock is more than this many seconds past the last pass.
 pub const RULE_PASS_SECS: f32 = 1.0;
 
@@ -59,7 +68,7 @@ pub fn outcome(
     mut message: ResMut<EndMessage>,
     mut line: ResMut<EndLine>,
     mut cfg: ResMut<Config>,
-    player: Query<&Health, With<crate::commands::Commander>>,
+    player: Query<(&Health, &crate::commands::Commander)>,
     ships: Query<(&Health, &Ship), Without<crate::commands::Commander>>,
     rules: (
         Option<Res<victory::Victory>>,
@@ -67,13 +76,16 @@ pub fn outcome(
         Option<Res<ship::Fleets>>,
         Option<Res<crate::rules::skirmish::SkirmishScript>>,
         Option<Res<campaign::Mission>>,
+        Option<Res<crate::commands::Players>>,
     ),
     all: Query<(Entity, &Health, &Ship, &Transform, Option<&ship::FleetMember>, Option<&MapObject>), Without<crate::lifeboats::Lifeboat>>,
     mut sunk: Local<Vec<(Entity, victory::ShipState)>>,
     bases: Query<(&campaign::MissionBase, &combat::ArmedBase, &Health, Option<&combat::BaseFlag>)>,
     table: crate::alliance::Hostility,
 ) {
-    let enemies = || ships.iter().filter(|(_, s)| !table.with_human(s.side)).map(|(h, _)| h);
+    // The side this machine plays: the battle is decided once for everybody, and each machine shows its own player's result (#720).
+    let mine = rules.5.as_deref().map_or(Side::Player, crate::commands::Players::local_side);
+    let enemies = || ships.iter().filter(|(_, s)| !table.allied(mine, s.side)).map(|(h, _)| h);
     // A decided battle stays decided (the end flow despawns ships, which must not turn a victory into a defeat).
     if *out != Outcome::Playing {
         return;
@@ -93,11 +105,14 @@ pub fn outcome(
         sunk.clear();
     }
     let local = rules.2.as_ref().map(|f| f.local.as_str());
+    // A human player's ship (#369 D): a ship of a fleet a person plays, on any team; without a players table, the local fleet's.
+    let players = rules.5.as_deref().filter(|p| !p.list.is_empty());
+    let human = |m: &ship::FleetMember| players.map_or(Some(m.0.as_str()) == local, |p| p.human_owner(&m.0));
     let state = |(_, h, s, tf, m, o): (Entity, &Health, &Ship, &Transform, Option<&ship::FleetMember>, Option<&MapObject>)| victory::ShipState {
         side: s.side,
         start: o.map_or(s.side, |o| o.start),
         alive: !h.destroyed,
-        human: m.is_some_and(|m| Some(m.0.as_str()) == local),
+        human: m.is_some_and(human),
         id: o.and_then(|o| o.id),
         at: Vec2::new(tf.translation.x, -tf.translation.z),
     };
@@ -115,6 +130,9 @@ pub fn outcome(
         return;
     }
     let mut end_message = None;
+    // No map rules (the test arena): the battle is the local player's, lost with its command ship, won when no ship hostile to it floats.
+    let me = rules.5.as_deref().map_or_else(crate::commands::PlayerId::default, |p| p.local);
+    let lost = player.iter().find(|(_, c)| c.0 == me).is_none_or(|(h, _)| h.destroyed);
     let new = if let (Some(victory), Some(lib)) = (&rules.0, &rules.1) {
         // The map's own rules decide: a base falling, the human fleet or every ship lost.
         let states: Vec<victory::ShipState> = all.iter().map(state).chain(gone.iter().cloned()).collect();
@@ -124,12 +142,15 @@ pub fn outcome(
         let snap = victory::Snapshot { ships: &states, bases: &damage, captured: &captured, points: &points, table: &table };
         // The map's end rules first, then a script that decides its own game (`"victory": "script"`, rules::skirmish): an End Game,
         // Team X Wins or Remaining Team Wins rule, or a team's required objectives.
-        let decided = victory.decide_with_message(&snap).or_else(|| rules.3.as_ref().and_then(|s| s.script.end.as_ref()).map(|end| victory.decide_end(&snap, end)));
-        end_message = decided.as_ref().and_then(|d| d.1.clone());
-        decided.map_or(Outcome::Playing, |d| d.0)
-    } else if player.single().is_err() || player.single().is_ok_and(|h| h.destroyed) {
+        let decided = victory.decision(&snap).or_else(|| rules.3.as_ref().and_then(|s| s.script.end.as_ref()).map(|end| victory.end_decision(&snap, end)));
+        let Some(decided) = decided else { return };
+        info!("battle decided: winners {:?}", decided.winners.iter().map(|s| s.0).collect::<Vec<_>>());
+        let (outcome, message) = decided.for_side(mine);
+        end_message = message;
+        outcome
+    } else if lost {
         Outcome::Defeat
-    } else if enemies().count() + gone.iter().filter(|g| !table.with_human(g.side)).count() > 0 && enemies().all(|h| h.destroyed) {
+    } else if enemies().count() + gone.iter().filter(|g| !table.allied(mine, g.side)).count() > 0 && enemies().all(|h| h.destroyed) {
         Outcome::Victory
     } else {
         Outcome::Playing

@@ -401,6 +401,49 @@ fn single_player_rules_run_once_per_frame_after_the_last_tick_and_while_paused()
     assert_eq!(take(&mut app), ["rules"], "paused: no tick, rules still run");
 }
 
+/// docs/re/tick.md: in a match (more than one human) the rules run inside the tick instead, once per tick in `BattleSet::Rules` (before
+/// the mission tick and movement): five times at 5x, and not while no tick runs. One human keeps the frame's single evaluation.
+#[test]
+fn in_a_match_the_rules_run_inside_every_tick() {
+    #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct On;
+    let mut app = clock();
+    app.init_resource::<Order>()
+        .add_systems(FixedUpdate, (|mut o: ResMut<Order>| o.0.push("tick")).in_set(BattleSet::Rules).before(On))
+        .add_systems(FixedUpdate, (|mut o: ResMut<Order>| o.0.push("move")).in_set(BattleSet::Simulate));
+    crate::battle::schedule_rules(&mut app, |mut o: ResMut<Order>| o.0.push("rules"), On);
+    let take = |app: &mut App| std::mem::take(&mut app.world_mut().resource_mut::<Order>().0);
+    let human = |owner: &str, side| crate::commands::Player { owner: owner.into(), side, human: true };
+    let mut players = crate::commands::Players::default();
+    players.list.insert(crate::commands::PlayerId(0), human("Reds", Side::Player));
+    app.insert_resource(players.clone());
+    frame(&mut app, 66);
+    assert_eq!(take(&mut app), ["tick", "move", "tick", "move", "rules"], "one human: once per frame, after the ticks");
+    players.list.insert(crate::commands::PlayerId(1), human("Blues", Side(1)));
+    app.insert_resource(players);
+    frame(&mut app, 66);
+    assert_eq!(take(&mut app), ["tick", "rules", "move", "tick", "rules", "move"], "a match: inside each tick, before movement");
+    set_time_scale(&mut app.world_mut().resource_mut::<Time<Virtual>>(), 5.0);
+    frame(&mut app, 33);
+    assert_eq!(take(&mut app).iter().filter(|s| **s == "rules").count(), 5, "5x: five ticks, five evaluations");
+    app.world_mut().resource_mut::<Time<Virtual>>().pause();
+    frame(&mut app, 100);
+    assert!(take(&mut app).is_empty(), "no tick, no rules");
+}
+
+/// #369 phase 3 F: the in-game menu stops the battle's tick in single player, not in a match.
+#[test]
+fn in_a_match_the_tick_runs_under_the_in_game_menu() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut w = World::new();
+    let runs = |w: &mut World| w.run_system_once(crate::battle::battle_runs).unwrap();
+    assert!(runs(&mut w), "no menu");
+    w.insert_resource(State::new(crate::menu::Overlay::Open(crate::menu::Page::Menu)));
+    assert!(!runs(&mut w), "single player: the menu stops it");
+    w.insert_resource(crate::commands::tests::a_match());
+    assert!(runs(&mut w), "a match plays on");
+}
+
 /// docs/re/tick.md step 8: a decision (here a captain choosing a heading) is made after movement and collision, so it does not turn the
 /// ship in the tick it is made, only in the next tick's integration.
 #[test]
@@ -440,4 +483,34 @@ fn mission_tick_runs_between_rules_and_forces() {
 #[test]
 fn per_tick_rules_use_the_battle_step_length() {
     assert_eq!(crate::TICK_SECS, BATTLE_TICK.as_secs_f32());
+}
+
+#[derive(Resource, Default)]
+struct RanOn<const N: usize>(Vec<std::thread::ThreadId>);
+
+fn ran_on<const N: usize>(mut on: ResMut<RanOn<N>>) {
+    on.0.push(std::thread::current().id());
+}
+
+/// #536: the battle tick runs its systems one at a time in the schedule's sorted order (`battle_schedule`), not on the multithreaded
+/// executor, which orders two conflicting systems with no `before`/`after` by whichever is ready first and so let two runs of one
+/// seed roll the battle generator in another order. Systems that could run in parallel all run on the thread that runs the frame.
+#[test]
+fn the_battle_tick_runs_its_systems_one_at_a_time_on_the_frames_thread() {
+    let mut app = clock();
+    app.init_resource::<RanOn<0>>().init_resource::<RanOn<1>>().init_resource::<RanOn<2>>().init_resource::<RanOn<3>>();
+    app.add_systems(FixedUpdate, (ran_on::<0>, ran_on::<1>, ran_on::<2>, ran_on::<3>));
+    for _ in 0..10 {
+        frame(&mut app, 100);
+    }
+    let me = std::thread::current().id();
+    let threads: Vec<std::thread::ThreadId> = [
+        app.world().resource::<RanOn<0>>().0.clone(),
+        app.world().resource::<RanOn<1>>().0.clone(),
+        app.world().resource::<RanOn<2>>().0.clone(),
+        app.world().resource::<RanOn<3>>().0.clone(),
+    ]
+    .concat();
+    assert!(threads.len() >= 40, "the systems ran ({} times)", threads.len());
+    assert!(threads.iter().all(|t| *t == me), "every tick system ran on the frame's thread");
 }

@@ -1,6 +1,7 @@
 //! Guns, shells, damage sections and the ship-class library. Data comes from the WOT/MDB/MSB files via
 //! tools/export_combat.py. PROVISIONAL items are my interpretations, not measured original behaviour.
 
+use bevy::math::ops;
 use bevy::prelude::*;
 
 use crate::audio::Sfx;
@@ -11,6 +12,7 @@ use crate::{Ship, Side, assets_dir};
 mod asteroid;
 pub mod beam;
 mod damage;
+pub mod difficulty;
 pub mod gunnery;
 mod hit_test;
 pub mod lob;
@@ -22,6 +24,7 @@ mod tests;
 
 pub use asteroid::*;
 pub use damage::*;
+pub use difficulty::DamageScale;
 pub use gunnery::*;
 pub use hit_test::*;
 pub use lob::{Detonate, Shoot, Strike};
@@ -164,9 +167,31 @@ pub struct ExhaustParticles {
 /// Marks entities that a restart must despawn.
 #[derive(Component)]
 pub struct Transient;
-/// The player's target and where on it the player clicked (ship-local); the guns aim at that spot, as in the original.
+/// The indirect bank the local player has armed in the weapon panel (mortars, mines, gravity charges never auto-target: the next
+/// ground click sends a `Lob` order for it). View input state; the simulation never reads it.
 #[derive(Resource, Default)]
-pub struct Target(pub Option<Entity>, pub Option<Vec3>, pub GroundFire);
+pub struct ArmedBank(pub Option<usize>);
+/// A command ship's manual fire orders (#369 phase 2 C; every `commands::Commander` has one): a lobbed shot waiting for its bank
+/// (`Lob` orders), the panic button, a clicked bank's single volley and auto fire. A command ship's target is its `ship::TargetSlot`,
+/// which its player's attack click writes.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub struct ManualFire {
+    pub shot: Option<(usize, Vec3)>,
+    /// Panic button: every gun picks its own nearest enemy it can engage (as in the original) until the player retargets.
+    pub panic: bool,
+    /// A click on a direct-fire bank's icon (#703): that bank fires once at the ship's target (the manual: "a bank icon fires only
+    /// that bank", docs/re/hud.md). Each of its guns holds a fire request that its first shot or the request's time-out ends
+    /// (docs/re/gunnery.md#fire-request-time-out); the order is over once none holds one and none is still in its burst.
+    pub bank: Option<usize>,
+    /// A click on an enemy (#703): every direct-fire bank fires once at the clicked spot on the ship (the manual: "Left-click a
+    /// hostile ship or section; charged banks in range and arc fire", docs/re/hud.md). Held like a bank click's request, and ended
+    /// the same way. This is how the original's human player fires: one volley per click, then nothing until the next one.
+    pub volley: bool,
+    /// Not retail: auto fire on (#703). The command ship's direct-fire guns then also fire at the clicked target on every reload;
+    /// the original has no such mode (only computer-controlled ships fire every think). Off by default, so the guns fire only on a
+    /// bank click, a click on an enemy or panic fire; point defence and mine laying keep their routines either way.
+    pub auto: bool,
+}
 /// One step of a 64-bit xorshift, as a float in 0..1.
 pub fn xorshift_unit(state: &mut u64) -> f32 {
     *state ^= *state << 13;
@@ -213,6 +238,10 @@ impl SimRng {
             (z ^ (z >> 31)) | 1
         };
         Self { seed, battle: Rng(if seed == 0 { stream(0) } else { seed }), nebula: Rng(stream(1)), cloak: Rng(stream(2)), explore: Rng(stream(3)) }
+    }
+    /// The four streams' states, for the desync check's hash (`commands::desync`).
+    pub fn states(&self) -> [u64; 4] {
+        [self.battle.0, self.nebula.0, self.cloak.0, self.explore.0]
     }
     /// The generator states, to compare two `SimRng`s.
     #[cfg(test)]
@@ -309,7 +338,7 @@ pub fn plugin(app: &mut App) {
     // Space animals (whales, dragons) are spawned from the map's data in its order; a number gives them a `commands::NetId`.
     crate::scenario::number_spawns::<crate::environment::SpaceAnimal>(app);
     app.insert_resource(PRELOADED.lock().ok().and_then(|mut slot| slot.take()).unwrap_or_else(|| Library::load(assets_dir())))
-        .init_resource::<Target>()
+        .init_resource::<ArmedBank>()
         .init_resource::<LastDamager>()
         .add_message::<Hit>()
         .add_message::<Splashed>()
@@ -326,13 +355,13 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (
-                (minefield::arm, fire, beam::burn, base_fire, lob::shoot, shells, lob::detonate, lob::blasts, lob::grav_wells, lob::ram_damage, lob::strikes).chain(),
-                (asteroid_deaths, fires, status::tick_nets, crew_repair, sink_clock, note_damagers, deaths).chain(),
-            )
-                .chain()
-                .in_set(crate::BattleSet::Combat),
+                (minefield::arm, fire, beam::burn, base_fire, lob::shoot, shells, lob::detonate, lob::blasts, lob::grav_wells, lob::ram_damage, lob::strikes)
+                    .chain()
+                    .in_set(crate::battle::Step::Guns),
+                (asteroid_deaths, fires, status::tick_nets, crew_repair, sink_clock, note_damagers, deaths).chain().in_set(crate::battle::Step::Upkeep),
+            ),
         )
-        .add_systems(FixedUpdate, (asteroid_motion, crate::collision::update_asteroids).chain().in_set(crate::BattleSet::Forces).run_if(in_state(crate::menu::Screen::Battle)))
+        .add_systems(FixedUpdate, (asteroid_motion, crate::collision::update_asteroids).chain().in_set(crate::battle::Step::Move).run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(Update, (breakup, draw, engine_rate, damage_fx, debris, swap_meshes, beam::draw).chain())
         .add_systems(Update, asteroid_demo.run_if(in_state(crate::menu::Screen::Battle)));
 }
@@ -383,16 +412,6 @@ fn engine_rate(
         let thin = particles.as_ref().filter(|p| engine.effect.contains(&p.matching)).map_or(1.0, |p| p.scale);
         (f.rate_scale, f.vel_scale) = (engine.mult * open * thin, engine.mult);
     }
-}
-
-/// Indirect weapons (mortars, mines, gravity charges) never auto-target: the player arms the bank in the weapon panel and
-/// clicks a ground point for each shot.
-#[derive(Default)]
-pub struct GroundFire {
-    pub armed: Option<usize>,
-    pub shot: Option<(usize, Vec3)>,
-    /// Panic button: every gun picks its own nearest enemy it can engage (as in the original) until the player retargets.
-    pub panic: bool,
 }
 
 fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>) {
@@ -577,21 +596,28 @@ fn ring(g: &mut Gizmos, c: Vec3, r: f32, col: Color) {
     let n = 32;
     for k in 0..n {
         let (a, b) = (k as f32 / n as f32 * std::f32::consts::TAU, (k + 1) as f32 / n as f32 * std::f32::consts::TAU);
-        g.line(c + Vec3::new(a.cos(), 0.0, a.sin()) * r, c + Vec3::new(b.cos(), 0.0, b.sin()) * r, col);
+        g.line(c + Vec3::new(ops::cos(a), 0.0, ops::sin(a)) * r, c + Vec3::new(ops::cos(b), 0.0, ops::sin(b)) * r, col);
     }
 }
 
 /// A ring on the target (the HUD draws the HP; gun readiness is in the weapon panel).
-fn draw(mut g: Gizmos, lib: Res<Library>, target: Res<Target>, ships: Query<(Entity, &Transform, &Ship, &Health)>, mission: Option<Res<crate::campaign::Mission>>) {
+fn draw(
+    mut g: Gizmos,
+    lib: Res<Library>,
+    command: Query<&crate::ship::TargetSlot, With<crate::PlayerShip>>,
+    ships: Query<(Entity, &Transform, &Ship, &Health)>,
+    mission: Option<Res<crate::campaign::Mission>>,
+) {
     if crate::briefing::active(mission.as_deref()) {
         return;
     }
+    let target = command.single().ok().and_then(crate::ship::TargetSlot::ordered).map(|o| o.0);
     for (e, tf, ship, h) in &ships {
         if h.destroyed {
             continue;
         }
         let class = &lib.classes[ship.class];
-        if target.0 == Some(e) {
+        if target == Some(e) {
             ring(&mut g, tf.translation, class.radius, Color::srgb(1.0, 0.2, 0.2));
         }
     }

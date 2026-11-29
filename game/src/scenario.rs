@@ -9,7 +9,7 @@ mod spawn;
 pub use lighting::{Lighting, MapLighting, apply_lighting, lighting_of};
 #[cfg(test)]
 use outcome::end_line_id;
-pub use outcome::{END_LINE_SECS, EndLine, EndMessage, Outcome, RULE_PASS_SECS, RulePass, decide, force_outcome, outcome};
+pub use outcome::{END_LINE_SECS, EndLine, EndMessage, Outcome, RULE_PASS_SECS, RulePass, decide, force_outcome, outcome, start_undecided};
 pub use script::{scripted_kills, scripted_steps};
 pub use spawn::{HOSTILE_TO_ALL, MapObject, Namer, PlayerColor, battle_alliances, faction, game_rotation, game_to_bevy, scenery_transform, spawn_scenario, spawn_ship};
 #[cfg(test)]
@@ -93,11 +93,18 @@ impl Default for Difficulty {
     }
 }
 
+impl Difficulty {
+    /// The level a battle starting now plays at: a replay's recorded level (`commands::RecordedLevel`), else the local option.
+    pub fn of(world: &World) -> Self {
+        Self(world.get_resource::<crate::commands::RecordedLevel>().map_or_else(menu::difficulty, |l| l.0))
+    }
+}
+
 /// Battle start (the first one and every restart): reseed the simulation's random numbers, restart spawn numbering, take the
 /// difficulty. The seed is logged so a run can be repeated with `--seed`.
 pub fn reset_sim(world: &mut World) {
     let seed = combat::SimRng::configured_seed();
-    let difficulty = Difficulty(menu::difficulty());
+    let difficulty = Difficulty::of(world);
     info!("battle seed {seed} (repeat with --seed {seed}), difficulty {}", difficulty.0);
     world.insert_resource(combat::SimRng::new(seed));
     world.insert_resource(SpawnCounters::default());
@@ -252,7 +259,7 @@ pub fn reset_fleets(world: &mut World) {
     if let Some(mut orbit) = world.get_resource_mut::<Orbit>() {
         orbit.focus = None;
     }
-    world.insert_resource(Target::default());
+    world.insert_resource(crate::combat::ArmedBank::default());
     world.insert_resource(panels::ChatLog::default());
     if let Some(mut hud) = world.get_resource_mut::<panels::FleetHud>() {
         *hud = default();
@@ -321,7 +328,15 @@ pub fn restart(
     asteroids: Res<data::AsteroidDefs>,
     old: Query<Entity, Or<(With<Scenario>, With<Transient>)>>,
     loading: Option<Res<crate::loading::Loading>>,
+    players: Option<Res<crate::commands::Players>>,
 ) {
+    // Not in a match (#369 phase 3 F): a restart on one machine would leave the others in the old battle. The menu's request is dropped.
+    if players.is_some_and(|p| p.is_match()) {
+        if let Some(r) = request.as_mut() {
+            r.0 = false;
+        }
+        return;
+    }
     // Not while the restarted battle loads: the frame count stands still then, and frame 400 would restart it again.
     let scripted = cfg.script.as_deref() == Some("restart") && cfg.frame == 400 && loading.is_none();
     // N after a won mission continues the campaign.

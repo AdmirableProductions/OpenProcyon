@@ -137,7 +137,7 @@ impl Cloak {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(FixedUpdate, (attach, advance, spotted, ai, slow).chain().in_set(crate::BattleSet::Commands).run_if(in_state(crate::menu::Screen::Battle)))
+    app.add_systems(FixedUpdate, (attach, advance, spotted, ai, slow).chain().in_set(crate::battle::Step::Cloak).run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(Update, (present, fade).chain().run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(Update, cloak_smoke.before(present).run_if(in_state(crate::menu::Screen::Battle)));
 }
@@ -219,7 +219,7 @@ fn ai(
     time: Res<Time>,
     lib: Res<Library>,
     fleets: Res<Fleets>,
-    targets: Option<Res<crate::ship::CaptainTargets>>,
+    targets: Query<&crate::ship::TargetSlot>,
     mut ships: Query<(Entity, &mut Cloak, &Ship, &Transform, &Health, Has<crate::commands::Commander>, Option<&ScanFactor>, Option<&crate::scenario::SpawnIndex>)>,
     others: Query<(Entity, &Ship, &Transform, &Health)>,
     table: crate::alliance::Hostility,
@@ -240,7 +240,7 @@ fn ai(
             })
             .map(|(o, ..)| o)
             .collect();
-        let targeted = targets.as_deref().is_some_and(|t| hostile.iter().any(|h| t.of(*h) == Some(e)));
+        let targeted = hostile.iter().any(|h| targets.get(*h).is_ok_and(|t| t.target() == Some(e)));
         if hostile.is_empty() || (c.state == State::Full && targeted) {
             c.stop();
         } else if wants_cloak(c.state, class.mounts.iter().map(|m| lib.guns[&m.gun].cloak_fire)) {
@@ -354,12 +354,12 @@ fn fade(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut ships: Query<(Entity, &Cloak, &mut Visibility, Option<&mut Faded>, Option<&crate::campaign::MissionShip>)>,
     children: Query<&Children>,
-    (mut meshes, table): (Query<&mut MeshMaterial3d<StandardMaterial>>, crate::alliance::Hostility),
+    (mut meshes, table): (Query<&mut MeshMaterial3d<StandardMaterial>>, crate::alliance::Viewer),
 ) {
     for (e, c, mut vis, faded, ms) in &mut ships {
-        let alpha = c.alpha_for(Side::Player, &table);
+        let alpha = c.alpha_for(table.side(), &table);
         let script_visible = ms.is_none_or(|m| m.visible);
-        vis.set_if_neq(if !script_visible || c.hidden_from(Side::Player, &table) { Visibility::Hidden } else { Visibility::Inherited });
+        vis.set_if_neq(if !script_visible || c.hidden_from(table.side(), &table) { Visibility::Hidden } else { Visibility::Inherited });
         if alpha >= 1.0 {
             if let Some(f) = faded {
                 for (m, original) in &f.originals {
@@ -466,6 +466,25 @@ mod tests {
         for s in [State::Cloaking, State::Full, State::Decloaking] {
             assert!(!wants_cloak(s, some(&[false, false])), "non-cloak guns are held");
             assert!(wants_cloak(s, some(&[false, true])), "a torpedo launcher is never held");
+        }
+    }
+
+    /// #369 phase 3 A: the fade is drawn for the local player's side. Playing the second human (`Players.local` on `Side(1)`), its own
+    /// fully cloaked ship stays drawn at the known floor and the first human's is gone; playing the first, the other way round.
+    #[test]
+    fn the_cloak_fade_follows_the_local_players_side() {
+        use crate::commands::{Player, PlayerId, Players};
+        let mut app = App::new();
+        app.init_resource::<Assets<StandardMaterial>>().add_systems(Update, fade);
+        let full = |side| (Cloak { state: State::Full, knows: vec![side], ..default() }, Visibility::Inherited);
+        let (first, second) = (app.world_mut().spawn(full(Side::Player)).id(), app.world_mut().spawn(full(Side(1))).id());
+        let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
+        let list: std::collections::BTreeMap<_, _> = [(PlayerId(0), human("A", Side::Player)), (PlayerId(1), human("B", Side(1)))].into();
+        for (local, seen, gone) in [(PlayerId(1), second, first), (PlayerId(0), first, second)] {
+            app.insert_resource(Players { list: list.clone(), local });
+            app.update();
+            assert_eq!(*app.world().get::<Visibility>(seen).unwrap(), Visibility::Inherited, "as {local:?}: its own ship stays drawn");
+            assert_eq!(*app.world().get::<Visibility>(gone).unwrap(), Visibility::Hidden, "as {local:?}: the other human's is gone");
         }
     }
 

@@ -4,11 +4,11 @@ use crate::Nearest;
 use crate::bindings::Act;
 use crate::commands::{Engine, Kind, Orders};
 use crate::{
-    GunStates, Health, Library, Outcome, PlayerShip, Ship, Target, audio, bindings, briefing, campaign, combat, course, docking, environment, menu, panels, rules, ship,
-    toggle_pause,
+    GunStates, Health, Library, Outcome, PlayerShip, Ship, audio, bindings, briefing, campaign, combat, course, docking, environment, menu, panels, rules, ship, toggle_pause,
 };
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::input::mouse::AccumulatedMouseScroll;
+use bevy::math::ops;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
@@ -54,7 +54,7 @@ impl FreeCamera {
 
 /// Retail camera (`docs/re/camera.md`): height above the target point for a back distance `d`; the pitch follows from it.
 pub fn retail_height(d: f32) -> f32 {
-    0.065 * d.max(0.0).powf(1.4)
+    0.065 * ops::powf(d.max(0.0), 1.4)
 }
 /// Retail zoom limits for a focus of this bounding radius: 1.2 radii (at least 2) out to 300 more.
 pub fn retail_zoom_limits(radius: f32) -> (f32, f32) {
@@ -144,7 +144,8 @@ struct ClickScene<'a> {
 }
 
 /// Speed, course and order keys of the selected ship.
-fn keyboard_orders(c: &Controlled, keys: &ButtonInput<KeyCode>, pointer: &mut Pointer, vtime: &mut Time<Virtual>, orders: &mut Orders) {
+/// `vtime`: the clock the Pause key toggles, none where the player may not pause (a match, `gametime::pausable`).
+fn keyboard_orders(c: &Controlled, keys: &ButtonInput<KeyCode>, pointer: &mut Pointer, vtime: Option<&mut Time<Virtual>>, armed: &mut combat::ArmedBank, orders: &mut Orders) {
     let b = &pointer.binds;
     let direct = c.direct;
     // Engine orders: +/- step through All Stop .. Emergency.
@@ -162,12 +163,17 @@ fn keyboard_orders(c: &Controlled, keys: &ButtonInput<KeyCode>, pointer: &mut Po
         pointer.plot.pending.clear();
     } else if keys.just_pressed(KeyCode::Backspace) {
         orders.send(Kind::Cancel { ship: c.actor });
+        if c.direct {
+            armed.0 = None; // the cancel drops a lobbed shot; the armed bank is the view's
+        }
     }
     if direct && keys.just_pressed(KeyCode::KeyC) {
         orders.send(Kind::Target { ship: c.actor, target: None, spot: None });
     }
     // Not retail: the Pause key toggles the pause too, beside the HUD pause button.
-    if keys.just_pressed(KeyCode::Pause) {
+    if let Some(vtime) = vtime
+        && keys.just_pressed(KeyCode::Pause)
+    {
         toggle_pause(vtime);
     }
 }
@@ -188,9 +194,9 @@ pub fn project(camera: &Camera, gt: &GlobalTransform, world: Vec3) -> Option<Vec
 }
 
 /// An armed indirect bank takes this click as its shot target (a click with no ground point under it keeps the bank armed).
-fn armed_shot(c: &Controlled, ray: Ray3d, target: &mut Target, lob: &combat::LobAim, sfx: &mut MessageWriter<audio::Sfx>, orders: &mut Orders) -> bool {
-    let (true, Some(bank), Some(point)) = (c.direct, target.2.armed, ray_on_sea(ray)) else { return false };
-    target.2.armed = None;
+fn armed_shot(c: &Controlled, ray: Ray3d, armed: &mut combat::ArmedBank, lob: &combat::LobAim, sfx: &mut MessageWriter<audio::Sfx>, orders: &mut Orders) -> bool {
+    let (true, Some(bank), Some(point)) = (c.direct, armed.0, ray_on_sea(ray)) else { return false };
+    armed.0 = None;
     orders.send(Kind::Lob { ship: c.actor, shot: Some((bank, point)) });
     // Retail plays a sound only for gravity charges (PROVISIONAL: star/nova silent as decoded, unconfirmed in play)
     if let Some(a) = lob.0.filter(|a| a.kind == crate::combat::LobKind::GravCharge) {
@@ -225,10 +231,8 @@ fn left_click(c: &Controlled, ray: Ray3d, scene: &ClickScene, pointer: &mut Poin
         }
         return;
     }
-    let hit = nearest_ship(scene.others, scene.lib, ray, |(e, _, s, h, m)| {
-        docks.table().targetable(crate::Side::Player, s.side, true) && !*h && *m && scene.sensors.player_sees(*e, scene.mission)
-    });
-    let object = object_hit(scene.objects.iter(), ray, scene.sensors, scene.mission, docks.table());
+    let hit = nearest_ship(scene.others, scene.lib, ray, |(e, _, s, h, m)| docks.viewer().aimable(s.side) && !*h && *m && scene.sensors.player_sees(*e, scene.mission));
+    let object = object_hit(scene.objects.iter(), ray, scene.sensors, scene.mission, docks.viewer());
     let base = docks.hostile_base_hit(ray, scene.player_pos);
     let pick = [hit, object, base.map(|(e, t, _)| (e, t))].into_iter().flatten().min_by(|a, b| a.1.total_cmp(&b.1));
     if let Some((e, t)) = pick {
@@ -273,12 +277,13 @@ pub fn input(
     ships: Query<(Entity, &Ship, &GlobalTransform, &Health, Option<&campaign::MissionShip>)>,
     time: Res<Time<Real>>,
     lib: Res<Library>,
-    mut target: ResMut<Target>,
+    mut armed: ResMut<combat::ArmedBank>,
     mut vtime: ResMut<Time<Virtual>>,
     focus: panels::UiFocus,
     docks: docking::Dockees,
     (sensors, mission, mut sfx, lob, mut orders): (Res<environment::Sensors>, Option<Res<campaign::Mission>>, MessageWriter<audio::Sfx>, Res<combat::LobAim>, Orders),
     objects: ObjectQuery,
+    players: Option<Res<crate::commands::Players>>,
 ) {
     let Some(actor) = pointer.fleets.selected else { return };
     let direct = pointer.fleets.direct();
@@ -291,14 +296,15 @@ pub fn input(
         // The focus's bounding radius sets the retail zoom limits (collision sphere for the mesh bounds, PROVISIONAL; others 0).
         let radius = orbit.focus.or(Some(actor)).and_then(|e| ships.get(e).ok()).map_or(0.0, |(_, s, ..)| lib.classes[s.class].sphere.1);
         camera_input(&mouse, &keys, &pointer, &mut orbit, time.delta_secs(), radius);
-        keyboard_orders(&c, &keys, &mut pointer, &mut vtime, &mut orders);
+        let pause = crate::gametime::pausable(players.as_deref()).then_some(&mut *vtime);
+        keyboard_orders(&c, &keys, &mut pointer, pause, &mut armed, &mut orders);
         // Left click: an enemy ship selects it as target, otherwise set a destination on the plane (Shift appends).
         if clicking {
             let (camera, gt) = *cam;
             if let Some(ray) = window.cursor_position().and_then(|cursor| cursor_ray(camera, gt, cursor)) {
                 let scene =
                     ClickScene { keys: &keys, lib: &lib, sensors: &sensors, mission: mission.as_deref(), others: &others, objects: &objects, player_pos: player_tf.translation() };
-                if !armed_shot(&c, ray, &mut target, &lob, &mut sfx, &mut orders) && !select_own(ray, &scene, &mut pointer.fleets, &mut orbit) {
+                if !armed_shot(&c, ray, &mut armed, &lob, &mut sfx, &mut orders) && !select_own(ray, &scene, &mut pointer.fleets, &mut orbit) {
                     left_click(&c, ray, &scene, &mut pointer, &docks, &mut orders);
                 }
             }
@@ -479,7 +485,7 @@ impl StarRng {
         let z = self.unit() * 2.0 - 1.0;
         let phi = self.unit() * std::f32::consts::TAU;
         let r = (1.0 - z * z).max(0.0).sqrt();
-        Vec3::new(phi.cos() * r, phi.sin() * r, z)
+        Vec3::new(ops::cos(phi) * r, ops::sin(phi) * r, z)
     }
 }
 
@@ -548,11 +554,11 @@ pub fn camera(
         let d = shown.map_or(orbit.dist, |s| s + (orbit.dist - s) * (6.5 * dt).min(1.0));
         *shown = Some(d);
         let h = retail_height(d);
-        let pitch = h.atan2(d);
+        let pitch = ops::atan2(h, d);
         if orbit.pitch != pitch {
             orbit.pitch = pitch;
         }
-        d.hypot(h)
+        ops::hypot(d, h)
     };
     let off = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(-orbit.pitch) * Vec3::new(0.0, 0.0, len);
     cam.translation = focus + off;
@@ -562,12 +568,11 @@ pub fn camera(
 pub fn hud(
     lib: Res<Library>,
     out: Res<Outcome>,
-    target: Res<Target>,
-    player: Single<(&Ship, &Health, &GunStates), With<PlayerShip>>,
+    player: Single<(&Ship, &Health, &GunStates, &crate::ship::TargetSlot), With<PlayerShip>>,
     others: Query<(&Ship, &Health), Without<PlayerShip>>,
     mut texts: Query<(&Slot, &mut Text)>,
 ) {
-    let (ship, health, guns) = *player;
+    let (ship, health, guns, slot) = *player;
     let class = &lib.classes[ship.class];
     let (ready, total) = combat::guns_ready(guns, class, health);
     let living = others.iter().filter(|(_, h)| !h.destroyed).count();
@@ -585,7 +590,7 @@ pub fn hud(
         class.core_hp,
         combat::section_lines(class, health),
     );
-    let right = match target.0.and_then(|e| others.get(e).ok()) {
+    let right = match slot.ordered().and_then(|(e, _)| others.get(e).ok()) {
         Some((s, h)) => {
             let c = &lib.classes[s.class];
             format!("TARGET {}{}\nCore {:.0}/{:.0}\n{}", c.name, if h.destroyed { " (destroyed)" } else { "" }, h.core.max(0.0), c.core_hp, combat::section_lines(c, h))
@@ -615,7 +620,7 @@ pub fn object_hit<'a>(
     ray: Ray3d,
     sensors: &environment::Sensors,
     mission: Option<&campaign::Mission>,
-    table: &crate::alliance::Alliances,
+    table: &crate::alliance::Viewer,
 ) -> Option<(Entity, f32)> {
     objects
         .filter_map(|(e, tf, rock, animal)| {
@@ -623,7 +628,7 @@ pub fn object_hit<'a>(
                 return None;
             }
             let radius = if let Some(a) = animal {
-                if !a.visible || !table.targetable(crate::Side::Player, table.side_or_neutral(&a.owner), true) {
+                if !a.visible || !table.aimable(table.side_or_neutral(&a.owner)) {
                     return None;
                 }
                 a.radius
@@ -679,6 +684,7 @@ mod camera_tests {
         }
         world.resource_mut::<ship::Fleets>().selected = Some(ids[0]);
         world.init_resource::<crate::commands::Outbox>();
+        world.init_resource::<combat::ArmedBank>();
         world.spawn((Window::default(), PrimaryWindow));
         world.spawn((Camera::default(), GlobalTransform::default()));
         world.init_resource::<ButtonInput<MouseButton>>();
@@ -703,7 +709,7 @@ mod camera_tests {
     fn retail_height_and_limits_follow_the_originals_numbers() {
         // the retail save: 100 back, 41.02 up
         assert!((retail_height(100.0) - 41.01).abs() < 0.01);
-        let pitch = |d: f32| retail_height(d).atan2(d).to_degrees();
+        let pitch = |d: f32| ops::atan2(retail_height(d), d).to_degrees();
         assert!((pitch(100.0) - 22.3).abs() < 0.1 && (pitch(7.67) - 8.4).abs() < 0.1 && (pitch(307.67) - 32.7).abs() < 0.1);
         assert_eq!(retail_zoom_limits(1.0), (2.0, 302.0));
         assert_eq!(retail_zoom_limits(10.0), (12.0, 312.0));
@@ -744,7 +750,7 @@ mod camera_tests {
         system.run((), &mut world).unwrap();
         let t = world.get::<Transform>(cam).unwrap().translation;
         assert!((t - Vec3::new(0.0, 2.0 + retail_height(100.0), 100.0)).length() < 1e-3, "{t}");
-        assert!((world.resource::<Orbit>().pitch - retail_height(100.0).atan2(100.0)).abs() < 1e-6);
+        assert!((world.resource::<Orbit>().pitch - ops::atan2(retail_height(100.0), 100.0)).abs() < 1e-6);
         // the wanted distance jumps; the shown one closes 6.5 x dt of the gap
         world.resource_mut::<Orbit>().dist = 200.0;
         let mut real = Time::<Real>::default();
@@ -779,6 +785,7 @@ mod camera_tests {
         world.init_resource::<Messages<docking::DockMsg>>();
         world.init_resource::<Messages<audio::Sfx>>();
         world.init_resource::<combat::LobAim>();
+        world.init_resource::<combat::ArmedBank>();
         world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ArrowLeft);
         world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ArrowUp);
         let mut real = Time::<Real>::default();

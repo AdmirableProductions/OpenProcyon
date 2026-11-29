@@ -1,6 +1,7 @@
 //! Shells in flight: motion, torpedo guidance, point defence, hits on ships, bases, scenery and asteroids, and their damage.
 use super::*;
 use crate::Nearest;
+use bevy::math::ops;
 
 #[derive(Component)]
 pub struct Shell {
@@ -25,14 +26,12 @@ pub struct Shell {
     pub(super) hp: f32,
     /// A warning shot ('Set Group/Unit Warning Shot Mode'): no damage.
     pub(super) harmless: bool,
-    /// Fired by a base's guns: its hits on ships take no outgoing difficulty factor (`side_damage_scale`).
+    /// Fired by a base's guns: its hits on ships take no outgoing difficulty factor (`combat::difficulty`).
     pub(super) base: bool,
     /// The firing gun's ricochet factor for the range band it was fired in (`ricochet_chance`).
     pub(super) ricochet: f32,
     /// A mine's last target pick (`MINE_RESCAN`).
     pub(super) mine_scan: MineScan,
-    /// A torpedo whose target was destroyed, released or cloaked: it cuts its thrust and slows to rest.
-    pub(super) lost_target: bool,
 }
 /// When a mine last picked a target (its age then) and whom.
 #[derive(Clone, Copy, Default)]
@@ -114,7 +113,7 @@ pub(super) fn guide_torpedo(
         *spin += acceleration.clamp(-60.0, 60.0) * h;
         heading += *spin * h;
         let speed = crate::approach_speed(speed, if thrust { physics.max_speed } else { 0.0 }, physics.thrust / physics.mass / physics.max_speed, h);
-        *velocity = Vec3::new(-heading.sin(), 0.0, -heading.cos()) * speed;
+        *velocity = Vec3::new(-ops::sin(heading), 0.0, -ops::cos(heading)) * speed;
         position += *velocity * h;
     }
     position
@@ -141,21 +140,6 @@ pub(super) fn damage_pool(key: &str) -> Option<&'static str> {
 
 pub(super) fn damage_sfx(pool: &str, at: Vec3, rng: &mut Rng) -> Sfx {
     Sfx { name: format!("Damage_{pool}0{}", rng.variant(5)), at: Some(at), vol: 1.0, max: 600.0 }
-}
-
-/// Measured on retail (headless 1-vs-1 skirmishes per difficulty): the bullet table's damage is scaled by side and difficulty.
-/// Player shells on computer ships: Easy x3, Normal x2, Hard x1; computer shells on the player's: x0.25, x0.5, x1.
-/// Our base's guns on a computer ship hit at x1 on Normal (retail HP log of a Minelayer sunk by the base alone), so the outgoing
-/// factor is the player's ships' only. `ours`: on the human's side of the alliance table (`Alliances::with_human`).
-/// PROVISIONAL: computer-vs-computer, allied and hostile-base-on-player hits are not measured.
-pub(super) fn side_damage_scale(shooter_ours: bool, victim_ours: bool, difficulty: u8, base: bool) -> f32 {
-    let d = difficulty.min(2) as usize;
-    let (out, inc) = (super::damage::OUTGOING_BY_DIFFICULTY[d], super::damage::INCOMING_BY_DIFFICULTY[d]);
-    match (shooter_ours, victim_ours) {
-        (true, false) if !base => out,
-        (false, true) => inc,
-        _ => 1.0,
-    }
 }
 
 /// `Invulnerable Percent` (rules' Set Group/Unit Vulnerability) as a hull floor: hits and fires do their full damage, but neither the
@@ -367,7 +351,7 @@ pub(super) fn shells(
     time: Res<Time>,
     lib: Res<Library>,
     fxl: Res<FxLib>,
-    (mut rng, spawn_order, difficulty): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>, Res<crate::scenario::Difficulty>),
+    (mut rng, spawn_order, difficulty): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>, super::DamageScale),
     mut sfx: MessageWriter<Sfx>,
     mut hits: MessageWriter<Hit>,
     mut destroyed: MessageWriter<Destroyed>,
@@ -431,7 +415,7 @@ pub(super) fn shells(
             let prey = s.mine_scan.prey.and_then(|c| ships.get(c).ok()).filter(|(_, _, _, h, _, m, _)| !h.destroyed && m.is_none_or(|m| m.visible)).map(|(_, t, ..)| t.translation);
             s.vel = match prey {
                 Some(p) => s.vel.lerp((p - p0).normalize_or_zero() * speed, (3.0 * dt).min(1.0)),
-                None if s.aim.is_none_or(|a| a.distance(p0) < 2.0) || s.age > 3.0 => s.vel * (-1.5 * dt).exp(),
+                None if s.aim.is_none_or(|a| a.distance(p0) < 2.0) || s.age > 3.0 => s.vel * ops::exp(-1.5 * dt),
                 None => s.vel,
             };
         }
@@ -442,20 +426,22 @@ pub(super) fn shells(
                 .filter(|(_, _, ship, health, _, mission, _)| !health.destroyed && table.hostile(ship.side, s.side) && mission.is_none_or(|m| m.visible))
                 .map(|(_, tf, ship, _, _, _, drift)| {
                     let point = tf.transform_point(lib.classes[ship.class].homing_point);
-                    let velocity = Vec3::new(-ship.heading.sin(), 0.0, -ship.heading.cos()) * ship.speed + drift.map_or(Vec3::ZERO, |d| d.0);
+                    let velocity = Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading)) * ship.speed + drift.map_or(Vec3::ZERO, |d| d.0);
                     (point, velocity)
                 })
                 .or_else(|| {
                     s.target.and_then(|target| rocks.get(target).ok()).filter(|(_, _, rock, _)| rock.hp > 0.0).map(|(_, tf, rock, drift)| (tf.translation, rock.velocity + drift.0))
                 })
                 .or_else(|| s.target.and_then(|target| animals.get(target).ok()).filter(|(_, _, animal)| animal.visible).map(|(_, tf, animal)| (tf.translation, animal.velocity)));
+            // A torpedo whose target is gone (destroyed, despawned, released or cloaked) keeps its thrust and flies straight on until
+            // its lifetime ends, then goes off with its impact (#712). PROVISIONAL: the reporter's play of the original; the decoded
+            // reading had it cut thrust and come to rest, which in play reads as a torpedo hanging in space.
             if target.is_none() {
-                s.lost_target |= s.target.is_some();
                 s.target = None;
             }
             let mut velocity = s.vel;
             let mut spin = s.angular_velocity;
-            let position = guide_torpedo(p0, &mut velocity, &mut spin, s.age, target, !s.lost_target, physics, dt);
+            let position = guide_torpedo(p0, &mut velocity, &mut spin, s.age, target, true, physics, dt);
             s.vel = velocity;
             s.angular_velocity = spin;
             position
@@ -518,7 +504,7 @@ pub(super) fn shells(
             {
                 let [lo, hi, ..] = bd.damage["Dragon"];
                 // Retail rolls the same difficulty factor against a dragon as against a computer ship (decoded; not measured on a dragon).
-                d.hurt(rng.range(lo, hi).round() * side_damage_scale(table.with_human(s.side), false, difficulty.0, s.base));
+                d.hurt(rng.range(lo, hi).round() * difficulty.of(Some((s.shooter, s.side)), None, s.base));
             }
             hit_fx(&mut commands, &fxl, bd, p0 + (p1 - p0) * t, s.vel, None, Surface::default());
             crate::queue_removal(&mut commands, e);
@@ -597,7 +583,7 @@ pub(super) fn shells(
         {
             let class = &lib.classes[ship.class];
             let inv = stf.to_matrix().inverse();
-            let hull = Vec3::new(-ship.heading.sin(), 0.0, -ship.heading.cos()) * ship.speed + drift.map_or(Vec3::ZERO, |d| d.0);
+            let hull = Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading)) * ship.speed + drift.map_or(Vec3::ZERO, |d| d.0);
             let key = material_key(&class.sections[k].material);
             hull_normal = seg_mesh_hit(inv.transform_point3(p0), inv.transform_point3(p1), &class.sections[k]).map(|(_, n)| (stf.rotation * n).normalize());
             // A mine bounces off any ship allied with the mine's side (its own included).
@@ -625,7 +611,7 @@ pub(super) fn shells(
         }
         if let (Some((_, k, at)), Some(si)) = (best, best_ship) {
             let (se, stf, ship, mut hp, mut fires, mission, _) = ships.get_mut(si).unwrap();
-            let scale = side_damage_scale(table.with_human(s.side), table.with_human(ship.side), difficulty.0, s.base);
+            let scale = difficulty.of(Some((s.shooter, s.side)), Some((se, ship.side)), s.base);
             let target = ShipTarget { entity: se, transform: stf, class: &lib.classes[ship.class], invuln: mission.map_or(0.0, |m| m.invuln) };
             let surface = Surface { body: Some(se), normal: hull_normal, material: Some(material_key(&target.class.sections[k].material)) };
             hit_ship(&mut commands, &fxl, &mut rng, (&mut sfx, &mut hits, &mut scars), bd, &s, target, &mut hp, &mut fires, k, at, 1.0, scale);
@@ -646,6 +632,12 @@ pub(super) fn shells(
             }
             crate::queue_removal(&mut commands, e);
         } else if s.age > s.lifetime {
+            // A torpedo that runs out of time goes off where it is: its impact effect and sound, no damage (docs/re/gunnery.md
+            // "Shell lifetime"). Its sound pools are the same for every material; "Wood" is the damage table's default.
+            if s.torpedo {
+                sfx.write_batch(bd.impact_sound("Wood", p0, &mut rng));
+                hit_fx(&mut commands, &fxl, bd, p0, s.vel, None, Surface::default());
+            }
             crate::queue_removal(&mut commands, e);
         } else {
             tf.translation = p1;
@@ -674,7 +666,7 @@ pub(super) struct ShipTarget<'a> {
 }
 
 /// A shell striking section `k` of a ship at `at`: damage, fire, hull scar and sounds (the impact effect is the caller's). `power`
-/// multiplies the damage roll (1 for shells; a beam's ramp, `combat/beam.rs`), `scale` is the difficulty factor (`side_damage_scale`).
+/// multiplies the damage roll (1 for shells; a beam's ramp, `combat/beam.rs`), `scale` is the difficulty factor (`combat::difficulty`, `side_damage_scale`).
 #[allow(clippy::too_many_arguments)]
 /// Damage rules of one shell hit on section `k` (`damage` = [lower, upper, crit, fire chance, fire strength]).
 /// Criticals are not modelled: in the original they only feed a tally and crew speech (docs/re/movement.md).

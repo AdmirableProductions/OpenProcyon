@@ -1,6 +1,7 @@
 //! Skirmish lobby model: map list, player slots, races, fleets within the victory points and ship stats for the views.
 use crate::data::MapDoc;
 use crate::scenario::Race;
+use bevy::math::ops;
 use bevy::prelude::*;
 use serde_json::Value;
 
@@ -390,7 +391,8 @@ pub(super) fn batch_fractions(style: u8, u: f64, v: f64) -> (f64, f64) {
 /// Hulls a batch tries to buy: |Gaussian| rounded (1.5 x), plus a minimum `m` (0.2 % of the points, at least 1), capped by the free slots but
 /// never below `m`.
 pub(super) fn hull_count(u1: f64, u2: f64, m: i64, slots: i64) -> i64 {
-    let z = ((-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()).abs();
+    // In f32 through `ops`, portable across platforms (#369): the draw decides which ships the computers buy.
+    let z = f64::from(((-2.0 * ops::ln(u1 as f32)).sqrt() * ops::cos(std::f32::consts::TAU * u2 as f32)).abs());
     let n = (1.5 * z).round() as i64;
     (n.saturating_add(m)).min(slots).max(m)
 }
@@ -913,8 +915,10 @@ impl Skirmish {
     pub fn plan(&self, lib: &Library) -> Vec<crate::Group> {
         let Some(h) = self.human() else { return vec![] };
         let open = self.open();
-        // The computer slots' sides in slot order: Enemy for the first, then Side(2), Side(3), ...
+        // The computer slots' sides in slot order: Enemy for the first, then Side(2), Side(3), ... The first human row is the
+        // player's side; a second human (#369 phase 2 E) takes the next side like a computer, the same on every machine.
         let mut computers = 0;
+        let first_human = self.slots.iter().position(|s| s.kind == Kind::Human);
         self.slots
             .iter()
             .enumerate()
@@ -932,7 +936,7 @@ impl Skirmish {
                     let names = s.ship_names(lib);
                     (s.fleet.iter().zip(names).map(|(n, label)| (n.clone(), None, label)).collect(), vec![], None)
                 };
-                let side = if s.kind == Kind::Human {
+                let side = if Some(slot) == first_human {
                     crate::Side::Player
                 } else {
                     computers += 1;

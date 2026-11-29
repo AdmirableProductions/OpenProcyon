@@ -11,6 +11,7 @@
 use crate::EngineOrder;
 use crate::Nearest;
 use bevy::ecs::system::{ParamSet, SystemParam};
+use bevy::math::ops;
 use bevy::prelude::*;
 use serde_json::Value;
 use std::f32::consts::PI;
@@ -19,7 +20,7 @@ use crate::audio::Sfx;
 use crate::campaign::{Mission, MissionBase};
 use crate::combat::{Health, Library, ray_hit, ray_sphere};
 use crate::fx::FxLib;
-use crate::{PlayerShip, Ship, Side, assets_dir, game_to_bevy};
+use crate::{PlayerShip, Ship, assets_dir, game_to_bevy};
 
 /// Docked once this close to the dock point (retail 10.0, also the approach-leg arrival tolerance here).
 const ARRIVE: f32 = 10.0;
@@ -144,28 +145,28 @@ pub fn dockable_for(docks: &Value, entity: &str) -> Option<Dockable> {
 
 #[derive(Message, Debug)]
 pub enum DockMsg {
-    /// `docker: None` is the player's ship.
+    /// Every order names its ship: the original has no "the player's ship" default (#699).
     Dock {
-        docker: Option<Entity>,
+        docker: Entity,
         dockee: Entity,
     },
     /// A computer ship's own choice of a repair dock (it may be replaced by a nearer one until the ship is docked).
     Repair {
-        docker: Option<Entity>,
+        docker: Entity,
         dockee: Entity,
     },
     Enabled(Entity, bool),
     Repairs(Entity, bool),
     /// Abort the player's approach (X, Stop).
     CancelShip(Entity),
-    /// Tow `towee` (`tower: None` is the player's ship): the tower approaches until the link is registered.
+    /// `tower` tows `towee`: it approaches until the link is registered.
     TowStart {
-        tower: Option<Entity>,
+        tower: Entity,
         towee: Entity,
     },
-    /// Break every tow of `tower` (`None` is the player's ship).
+    /// Break every tow of `tower`.
     TowBreak {
-        tower: Option<Entity>,
+        tower: Entity,
     },
 }
 
@@ -287,12 +288,12 @@ pub fn plugin(app: &mut App) {
     // Backspace's dock cancel is an order (`commands::Kind::CancelDock`).
     app.add_message::<DockMsg>()
         .init_resource::<crate::commands::Outbox>()
-        .add_systems(FixedUpdate, handle_messages.in_set(crate::BattleSet::Commands).in_set(crate::battle::BattleActive))
-        .add_systems(FixedUpdate, docked_hold.in_set(crate::BattleSet::Forces).in_set(crate::battle::BattleActive))
-        .add_systems(FixedUpdate, dock_glide.in_set(crate::BattleSet::Simulate).after(crate::collision::sail).before(crate::out_of_map).in_set(crate::battle::BattleActive))
-        .add_systems(FixedUpdate, (ai_repair_dock, routine, tow_routine).chain().in_set(crate::BattleSet::Ai).in_set(crate::battle::BattleActive))
-        .add_systems(FixedUpdate, docks_lost.in_set(crate::BattleSet::Combat).run_if(in_state(crate::menu::Screen::Battle)))
-        .add_systems(FixedUpdate, docked_repair.in_set(crate::BattleSet::Combat).in_set(crate::battle::BattleActive))
+        .add_systems(FixedUpdate, handle_messages.in_set(crate::battle::Step::Orders).in_set(crate::battle::BattleActive))
+        .add_systems(FixedUpdate, docked_hold.in_set(crate::battle::Step::Links).in_set(crate::battle::BattleActive))
+        .add_systems(FixedUpdate, dock_glide.in_set(crate::battle::Step::Ships).after(crate::collision::sail).before(crate::out_of_map).in_set(crate::battle::BattleActive))
+        .add_systems(FixedUpdate, (ai_repair_dock, routine, tow_routine).chain().in_set(crate::battle::Step::Routines).in_set(crate::battle::BattleActive))
+        .add_systems(FixedUpdate, docks_lost.in_set(crate::battle::Step::Repair).before(docked_repair).run_if(in_state(crate::menu::Screen::Battle)))
+        .add_systems(FixedUpdate, docked_repair.in_set(crate::battle::Step::Repair).in_set(crate::battle::BattleActive))
         .add_systems(Update, play_cranes.run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(Update, (cancel_input, markers).chain().before(crate::input).in_set(crate::battle::BattleActive));
 }
@@ -355,7 +356,6 @@ fn cancel_input(keys: Res<ButtonInput<KeyCode>>, fleets: Res<crate::ship::Fleets
 fn handle_messages(
     mut msgs: MessageReader<DockMsg>,
     mut commands: Commands,
-    player: Query<Entity, With<crate::commands::Commander>>,
     pos: Query<&Transform, With<Ship>>,
     mut dockables: Query<&mut Dockable>,
     dockers: Query<&Docker>,
@@ -364,7 +364,6 @@ fn handle_messages(
     for m in msgs.read() {
         match *m {
             DockMsg::TowStart { tower, towee } => {
-                let Some(tower) = tower.or_else(|| player.single().ok()) else { continue };
                 // Tow links live in the rules, so only campaign missions (the ones with a `Mission`) can register one.
                 if tower == towee || mission.is_none() || !pos.contains(towee) {
                     continue;
@@ -373,7 +372,6 @@ fn handle_messages(
                 commands.entity(tower).insert(Tower { towee });
             }
             DockMsg::TowBreak { tower } => {
-                let Some(tower) = tower.or_else(|| player.single().ok()) else { continue };
                 commands.entity(tower).remove::<Tower>();
                 if let Some(m) = mission.as_mut() {
                     m.script.break_tows(tower);
@@ -381,7 +379,6 @@ fn handle_messages(
             }
             DockMsg::Dock { docker, dockee } | DockMsg::Repair { docker, dockee } => {
                 let chosen = matches!(*m, DockMsg::Repair { .. });
-                let Some(docker) = docker.or_else(|| player.single().ok()) else { continue };
                 if docker == dockee || dockers.get(docker).is_ok_and(|d| d.dockee == dockee) || !dockables.get(dockee).is_ok_and(Dockable::open) {
                     continue;
                 }
@@ -530,19 +527,19 @@ fn glide(ship: &mut Ship, tf: &mut Transform, to: Vec3, top: f32, turn_only: boo
         GLIDE_TURNING
     };
     (ship.waypoints, ship.goal, ship.order) = (vec![], None, EngineOrder::Stop);
-    tf.translation += Vec3::new(-ship.heading.sin(), 0.0, -ship.heading.cos()) * ship.speed * dt;
+    tf.translation += Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading)) * ship.speed * dt;
     tf.rotation = Quat::from_rotation_y(ship.heading);
 }
 
 /// Where the move-away leg glides to: out along the dock axis (the way the bow already points), a fraction of both lengths.
 fn away_target(p: Vec3, fwd: Vec3, heading: f32, lengths: f32, y: f32) -> Vec3 {
-    let bow = Vec3::new(-heading.sin(), 0.0, -heading.cos());
+    let bow = Vec3::new(-ops::sin(heading), 0.0, -ops::cos(heading));
     let dir = if bow.dot(fwd) >= 0.0 { fwd } else { -fwd };
     (p + dir * AWAY_FRAC * lengths).with_y(y)
 }
 
 /// The link keeper's hold on a docked ship (step 7.1): it stays where the glide left it, carried along by a moving dockee.
-fn docked_hold(mut dockers: Query<(&Docker, &mut Transform)>, dockees: Query<&Transform, Without<Docker>>) {
+pub(crate) fn docked_hold(mut dockers: Query<(&Docker, &mut Transform)>, dockees: Query<&Transform, Without<Docker>>) {
     for (docker, mut tf) in &mut dockers {
         if docker.phase == Phase::Docked
             && let Ok(dockee_tf) = dockees.get(docker.dockee)
@@ -880,7 +877,7 @@ fn section_under_dock_lost(layers: &[Option<String>], sections: &[crate::data::S
 fn markers(
     mut commands: Commands,
     fxl: Option<Res<FxLib>>,
-    table: crate::alliance::Hostility,
+    table: crate::alliance::Viewer,
     mut q: Query<(Entity, &Transform, &mut Dockable, Option<&Health>, Option<&MissionBase>, Option<&crate::combat::BaseSide>)>,
 ) {
     let Some(fxl) = fxl else { return };
@@ -924,19 +921,24 @@ fn ai_repair_dock(
     mission: Option<Res<Mission>>,
     mut msg: MessageWriter<DockMsg>,
     sensors: Option<Res<crate::environment::Sensors>>,
-    ships: Query<(Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>, Option<&Docker>), Without<crate::commands::Commander>>,
+    ships: Query<
+        (Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>, Option<&Docker>, Option<&crate::ship::FleetMember>),
+        Without<crate::commands::Commander>,
+    >,
     docks: Query<(Entity, &Transform, &Dockable, Option<&Ship>, Option<&MissionBase>, Option<&crate::combat::BaseSide>)>,
-    table: crate::alliance::Hostility,
+    (table, players): (crate::alliance::Hostility, Option<Res<crate::commands::Players>>),
 ) {
     let script = mission.as_deref().map(|m| &m.script);
-    for (e, ship, h, tf, ms, docking) in &ships {
+    let factors = crate::combat::difficulty::Factors::new(0, players.as_deref(), None);
+    for (e, ship, h, tf, ms, docking, member) in &ships {
         if docking.is_some_and(|d| !d.retargets()) {
             continue;
         }
-        // Computer players only: skirmish enemies, and mission ships the human does not own.
+        // Computer players only (#719: per owner player, not per side): mission ships the human does not own, and in a skirmish every
+        // fleet no person plays, whatever its team.
         let computer = match (ms, script) {
             (Some(m), Some(sc)) => m.owner != sc.player(),
-            _ => ship.side != Side::Player,
+            _ => !factors.human(ms.map(|m| &m.owner), member, ship.side),
         } && seeks_repair(ms.map(|m| m.stance));
         if h.destroyed || !computer || !needs_repair(&lib, ship, h) {
             continue;
@@ -954,7 +956,7 @@ fn ai_repair_dock(
             && docking.is_none_or(|d| d.dockee != dockee)
         {
             info!("docking: {e} needs repair, sails for {dockee}");
-            msg.write(DockMsg::Repair { docker: Some(e), dockee });
+            msg.write(DockMsg::Repair { docker: e, dockee });
         }
     }
 }
@@ -976,15 +978,15 @@ pub struct Dockees<'w, 's> {
     lib: Res<'w, Library>,
     sensors: Res<'w, crate::environment::Sensors>,
     mission: Option<Res<'w, Mission>>,
-    table: crate::alliance::Hostility<'w>,
+    table: crate::alliance::Viewer<'w>,
 }
 /// A base hostile to the human in the alliance table.
-fn hostile_base(table: &crate::alliance::Alliances, base: Option<&MissionBase>, side: Option<&crate::combat::BaseSide>) -> bool {
-    base.is_some() && table.base_side(base, side).is_some_and(|s| !table.with_human(s))
+fn hostile_base(table: &crate::alliance::Viewer, base: Option<&MissionBase>, side: Option<&crate::combat::BaseSide>) -> bool {
+    base.is_some() && table.base_side(base, side).is_some_and(|s| !table.friendly(s))
 }
-impl Dockees<'_, '_> {
-    /// The battle's alliance table.
-    pub fn table(&self) -> &crate::alliance::Alliances {
+impl<'w> Dockees<'w, '_> {
+    /// The battle's alliance table, seen from the local player's side.
+    pub fn viewer(&self) -> &crate::alliance::Viewer<'w> {
         &self.table
     }
     fn base_hostile(&self, e: Entity, base: Option<&MissionBase>) -> bool {
@@ -992,14 +994,14 @@ impl Dockees<'_, '_> {
     }
     pub fn can_dock(&self, actor: Entity, dockee: Entity) -> bool {
         let Ok((_, _, d, ship, base)) = self.q.get(dockee) else { return false };
-        d.open() && !self.base_hostile(dockee, base) && ship.is_none_or(|s| self.table.with_human(s.side)) && self.sensors.in_sight(actor, dockee, self.mission.as_deref())
+        d.open() && !self.base_hostile(dockee, base) && ship.is_none_or(|s| self.table.friendly(s.side)) && self.sensors.in_sight(actor, dockee, self.mission.as_deref())
     }
     /// Dockable ally under the ray, with whether the selected ship's group has sight (no separate dock range).
     pub fn under(&self, ray: Ray3d, actor: Entity) -> Option<(Entity, bool)> {
         self.q
             .iter()
             .filter(|(e, _, _, ship, base)| {
-                ship.is_none_or(|s| self.table.with_human(s.side)) && !self.base_hostile(*e, *base) && self.sensors.player_sees(*e, self.mission.as_deref())
+                ship.is_none_or(|s| self.table.friendly(s.side)) && !self.base_hostile(*e, *base) && self.sensors.player_sees(*e, self.mission.as_deref())
             })
             .filter_map(|(e, tf, d, ship, _)| {
                 // Islands hover on their collision hull: dock points sit far offshore, so a dock-point sphere swallowed nearby waypoint clicks.

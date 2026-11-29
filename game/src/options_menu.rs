@@ -314,8 +314,8 @@ fn pick_target(
             .filter_map(|(e, tf, sh, _)| ray_hit(&scene.lib.classes[sh.class], tf, ray).map(|t| (e, t)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
     };
-    let ally = nearest(&|sh| docks.table().with_human(sh.side), Some(actor));
-    let enemy = nearest(&|sh| !docks.table().with_human(sh.side), None);
+    let ally = nearest(&|sh| docks.viewer().friendly(sh.side), Some(actor));
+    let enemy = nearest(&|sh| !docks.viewer().friendly(sh.side), None);
     let own = ray_hit(&scene.lib.classes[player_class], player_at, ray);
     if let Some(e) = bar_target {
         if !scene.fleets.roster().contains(&e) {
@@ -368,7 +368,7 @@ fn menu(
     scene: MenuScene,
     boarding: MenuBoarding,
     mut bar: ResMut<BarMenuRequest>,
-    mut target: ResMut<crate::combat::Target>,
+    mut armed: ResMut<crate::combat::ArmedBank>,
     window: Single<&Window, With<PrimaryWindow>>,
     cam: Single<(&Camera, &GlobalTransform)>,
     hud: Option<Res<HudData>>,
@@ -456,7 +456,7 @@ fn menu(
             return;
         }
         // A right click while a lob bank is armed only cancels it (no menu).
-        if target.2.armed.take().is_some() {
+        if armed.0.take().is_some() {
             sfx.write(Sfx::ui("HUD_LobWeapon_Cancel"));
             return;
         }
@@ -611,7 +611,7 @@ fn context_cursor(
     fleets: Res<crate::ship::Fleets>,
     docks: Dockees,
     mut hover: ResMut<HoverCursor>,
-    (target, guns, mut lob): (Res<crate::combat::Target>, Query<&crate::combat::GunStates>, ResMut<crate::combat::LobAim>),
+    (armed, guns, mut lob): (Res<crate::combat::ArmedBank>, Query<&crate::combat::GunStates>, ResMut<crate::combat::LobAim>),
 ) {
     let mut aim = None;
     let want = (|| {
@@ -624,7 +624,7 @@ fn context_cursor(
         let ray = crate::view::cursor_ray(camera, gt, cursor)?;
         let actor = fleets.selected?;
         // Armed lob bank: its cursor shows over everything (ships, bases, sea) while the pointer is on the sea plane.
-        if let (true, Some(bank), Ok((_, tf, sh, health)), Ok(g)) = (fleets.direct(), target.2.armed, ships.get(actor), guns.get(actor)) {
+        if let (true, Some(bank), Ok((_, tf, sh, health)), Ok(g)) = (fleets.direct(), armed.0, ships.get(actor), guns.get(actor)) {
             let class = &lib.classes[sh.class];
             let kind = class.mounts.iter().enumerate().find(|(_, m)| m.bank == bank).and_then(|(i, _)| crate::combat::lob_kind(lib.guns[g.gun(i)].bullet_family));
             let point = crate::view::ray_on_sea(ray);
@@ -650,14 +650,14 @@ fn context_cursor(
         } else if let Some((_, ok)) = docks.under(ray, actor) {
             if ok { "Cursor_Dock_With_WorldObject_Under_Cursor" } else { "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor" }
         } else if docks.hostile_base_hit(ray, ships.get(actor).ok()?.1.translation).is_some()
-            || crate::view::object_hit(objects.iter(), ray, &sensors, mission.as_deref(), docks.table()).is_some()
+            || crate::view::object_hit(objects.iter(), ray, &sensors, mission.as_deref(), docks.viewer()).is_some()
         {
             if fleets.direct() { "Cursor_PrimaryShip_AttackShip" } else { "Cursor_SecondaryShip_AttackShip" }
         } else if let Some((_, _, sh, _)) =
             ships.iter().find(|(e, tf, sh, h)| !h.destroyed && sensors.player_sees(*e, mission.as_deref()) && ray_hit(&lib.classes[sh.class], tf, ray).is_some())
         {
             // Retail hover: attack an enemy; any other friendly ship that is not dockable is "can't do anything".
-            if !docks.table().with_human(sh.side) {
+            if !docks.viewer().friendly(sh.side) {
                 if fleets.direct() { "Cursor_PrimaryShip_AttackShip" } else { "Cursor_SecondaryShip_AttackShip" }
             } else {
                 "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor"

@@ -1,6 +1,7 @@
 //! Spawning a battle: ships, map scenery, fleets, bases and the test arena.
 use super::*;
 use crate::scenario::Race;
+use bevy::math::ops;
 
 /// Names ships that no script names: a random not-yet-used entry of the ship type's pool, as open maps do (WOT 'Available Unique
 /// Ship Name'); a used-up pool repeats names. PROVISIONAL: the original's selection (and its uniqueness scope) is unknown.
@@ -209,14 +210,16 @@ pub fn spawn_scenario(commands: &mut Commands, assets: &AssetServer, lib: &Libra
     } else {
         spawn_arena(commands, assets, lib, fxl, cfg, &ours);
     }
-    commands.insert_resource(Target::default());
-    commands.insert_resource(Outcome::Playing);
+    commands.insert_resource(crate::combat::ArmedBank::default());
+    start_undecided(commands);
 }
 
 /// The alliance table a skirmish starts with (PROVISIONAL). At load every map player is allied only with itself (and with NO PLAYER,
 /// everyone's ally): a played slot holds its group's side; one nobody plays gets a side of its own when the map lists its allied pairs
 /// (`alliances`), else (older imports) its team's or its fleet type's group's. The map's pairs are then allied, and at launch every
-/// pair of groups in the battle is set from the lobby: allied when on one team, hostile otherwise.
+/// pair of lobby groups in the battle is set from the lobby: allied when on one team, hostile otherwise. A map script's own fleet (no
+/// lobby slot: Mousetrap's Procyon supply fleet) keeps the map's pairs; the lobby used to set it hostile to every slot, its allies
+/// included, so their ships fired on it (#710).
 pub fn battle_alliances(groups: &[crate::Group], players: &[serde_json::Value], pairs: Option<&serde_json::Value>) -> alliance::Alliances {
     let mut table = alliance::Alliances::default();
     let mut next = groups.iter().map(|g| g.side.0 + 1).max().unwrap_or(0);
@@ -240,7 +243,7 @@ pub fn battle_alliances(groups: &[crate::Group], players: &[serde_json::Value], 
             table.set(a, b, true);
         }
     }
-    for (a, b) in groups.iter().flat_map(|a| groups.iter().map(move |b| (a, b))).filter(|(a, b)| a.side != b.side) {
+    for (a, b) in groups.iter().flat_map(|a| groups.iter().map(move |b| (a, b))).filter(|(a, b)| a.side != b.side && a.slot.is_some() && b.slot.is_some()) {
         table.set(a.side, b.side, a.team >= 0 && a.team == b.team);
     }
     table
@@ -335,6 +338,16 @@ fn spawn_skirmish(
     let mut namer = Namer::new();
     let mut roster = alliance::Roster { changeable: map["alliance_change"].as_bool().unwrap_or(false), ..default() };
     let mut alliances = battle_alliances(&groups, &players, map.get("alliances"));
+    // The human this machine plays: `--as-player`'s row when it is a human's, else the first human (#369 decision 4).
+    let humans: Vec<Option<u8>> = groups.iter().filter(|g| g.human).map(|g| g.slot).collect();
+    let mine = crate::commands::as_player().map(|p| Some(p.0)).filter(|s| humans.contains(s)).or_else(|| humans.first().copied());
+    if let Some(p) = crate::commands::as_player().filter(|p| !humans.contains(&Some(p.0))) {
+        warn!("--as-player {}: no human plays that row; this machine plays the first human", p.0);
+    }
+    // Before any ship spawns: a command ship's hook marks the view's ship by it (`commands::commander_set`).
+    if let Some(local) = mine.flatten() {
+        commands.queue(move |w: &mut World| w.resource_mut::<crate::commands::Players>().local = crate::commands::PlayerId(local));
+    }
     for g in &groups {
         let Some(p) = players.get(g.player) else { continue };
         let f = game_to_bevy(&p["forward"]);
@@ -355,12 +368,12 @@ fn spawn_skirmish(
         alliances.add_player(&owner, g.side);
         let player = g.slot.map(crate::commands::PlayerId);
         if g.human || player.is_some() {
-            let (owner, side, human) = (owner.clone(), g.side, g.human);
+            let (owner, side, human, local) = (owner.clone(), g.side, g.human, g.human && g.slot == mine.flatten());
             commands.queue(move |w: &mut World| {
                 let mut players = w.resource_mut::<crate::commands::Players>();
                 let id = player.unwrap_or_default();
                 players.list.insert(id, crate::commands::Player { owner: owner.clone(), side, human });
-                if human {
+                if local {
                     players.local = id;
                     w.resource_mut::<ship::Fleets>().local = owner;
                 }
@@ -547,8 +560,8 @@ fn spawn_arena(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl
         let test = matches!(cfg.script.as_deref(), Some("fxtest") | Some("target"));
         let a = if test { 0.0 } else { 0.9 + i as f32 * 0.9 };
         let d = if test { 70.0 } else { 130.0 + 25.0 * i as f32 };
-        let pos = Vec3::new(a.cos() * d, 0.0, a.sin() * d);
-        spawn_ship(commands, assets, lib, fxl, name, Side::Enemy, pos, pos.x.atan2(pos.z), namer.pick(lib, name));
+        let pos = Vec3::new(ops::cos(a) * d, 0.0, ops::sin(a) * d);
+        spawn_ship(commands, assets, lib, fxl, name, Side::Enemy, pos, ops::atan2(pos.x, pos.z), namer.pick(lib, name));
     }
 }
 

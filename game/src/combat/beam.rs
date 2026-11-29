@@ -5,6 +5,7 @@
 //! PROVISIONAL (design, no retail reference): the beam passes through bases, rocks and scenery, and hits only ships.
 use super::*;
 use crate::combat::shells::{ShipTarget, ShipTargets, Surface, hit_fx, hit_ship, nearest_ship_hit};
+use bevy::math::ops;
 
 /// Where a beam gun is in its cycle.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -111,7 +112,7 @@ pub(super) fn burn(
     lib: Res<Library>,
     fxl: Res<FxLib>,
     mut rng: ResMut<SimRng>,
-    (difficulty, table): (Res<crate::scenario::Difficulty>, crate::alliance::Hostility),
+    (difficulty, table): (super::DamageScale, crate::alliance::Hostility),
     (mut sfx, mut hits, mut scars): (MessageWriter<Sfx>, MessageWriter<Hit>, MessageWriter<crate::decals::Scar>),
     // Not retail: an abandoned hull (`OP Abandon Ship`) stops its beams like a sunk one (`fire` no longer runs their cycle).
     mut shooters: Query<(Entity, &Transform, &Ship, &mut GunStates, Has<crate::lifeboats::Abandoned>)>,
@@ -159,10 +160,9 @@ pub(super) fn burn(
                 base: false,
                 ricochet: 0.0,
                 mine_scan: Default::default(),
-                lost_target: false,
             };
             let material = Some(crate::combat::material_key(&lib.classes[victim_ship.class].sections[k].material));
-            let scale = side_damage_scale(table.with_human(ship.side), table.with_human(victim_ship.side), difficulty.0, false);
+            let scale = difficulty.of(Some((me, ship.side)), Some((se, victim_ship.side)), false);
             let target = ShipTarget { entity: se, transform: stf, class: &lib.classes[victim_ship.class], invuln: mission.map_or(0.0, |m| m.invuln) };
             hit_ship(&mut commands, &fxl, &mut rng, (&mut sfx, &mut hits, &mut scars), bd, &shell, target, &mut hp, &mut fires, k, at, victim, scale);
             hit_fx(&mut commands, &fxl, bd, at, shell.vel, Some((se, stf)), Surface { body: Some(se), normal: None, material });
@@ -301,7 +301,7 @@ pub struct Looks {
 /// What a beam gun in `phase` looks like at time `now` (seconds, for the flicker): glow, ring, core, halo.
 pub fn look(phase: &Phase, def: &BeamDef, now: f32) -> Looks {
     let w = def.width;
-    let flicker = 1.0 + 0.12 * (now * 47.0).sin() + 0.08 * (now * 113.0).sin();
+    let flicker = 1.0 + 0.12 * ops::sin(now * 47.0) + 0.08 * ops::sin(now * 113.0);
     let along = |length: f32, radius: f32| Transform {
         translation: Vec3::new(0.0, 0.0, -length / 2.0),
         rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),

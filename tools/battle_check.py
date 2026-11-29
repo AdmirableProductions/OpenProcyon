@@ -4,15 +4,17 @@ Two kinds of scenario: a map with the --ship/--allies/--enemies fleet shortcut, 
 game/src/menu/lobby_scenario.rs) that sets the skirmish lobby up like a player (slots, victory points, fleet limit) and presses
 Launch. The shortcut never plays an allied computer slot or a full lobby; only lobby scenarios do.
 Each scenario runs the game (Cargo profile `fast` unless --profile) with PROCYON_REPORT (game/src/smoke/report.rs), which logs
-one `battle report {json}` line when one side is gone or the time is up. The expectations below are whole-battle invariants (the computer engages, nobody grinds on
-an island, nothing panics): they catch regressions where one feature quietly changes another (armed volcanoes taken for bases,
-map-script tags hiding the captain's target). Runs take ~10-40 s each; logs go to local/battle_check/<name>.log.
+one `battle report {json}` line when one side is gone or the time is up. The expectations below are whole-battle invariants (the computer engages and
+fires, nothing panics): they catch regressions where one feature quietly changes another (armed volcanoes taken for bases,
+map-script tags hiding the captain's target). Every run is fixed-step with the seed 1, so a failure reproduces exactly; only
+`--replay` plays the normal clock, and it judges only that the replay gives the same report. Runs take ~10-40 s each; logs go to local/battle_check/<name>.log.
 Needs imported assets; the run mode (window or software) comes from PROCYON_RUN (tools/rungame.py)."""
 
 import argparse
 import json
 import os
 import re
+import socket
 import sys
 import tempfile
 import time
@@ -33,10 +35,9 @@ from tools.rungame import (
 REPORT = re.compile(r"battle report (\{.*\})")
 FLEETS = ["--ship", "Ship_Navy_Cutter", "--allies", "Ship_Navy_Cutter",
           "--enemies", "Ship_Pirate_Barque,Ship_Pirate_Sloop"]  # fmt: skip
-# Seconds a computer ship may stay in contact with scenery without a break before it counts as grinding. A wedged computer ship first
-# waits for the original's unstick (the same obstacle for 5.5 s), then turns in place until it is free (docs/re/movement.md). The
-# human's ships are not judged: they skip the avoider on attack and move orders and sail into land as in the original.
-GRIND = 10.0
+# Grinding on scenery is reported, not judged: the original does it too (#697, docs/re/movement.md "Wedged"). A wedged computer ship
+# turns in place until its look-ahead is clear (30 s and 173 degrees in one retail run), and a ship pushed back over 0.1 units every
+# tick never counts as wedged and grinds on at full speed (150 s in another). The longest computer contact is in the summary line.
 # Frames over 50 ms a battle may have (after the first second) before it counts as stuttering; healthy runs have 0-1.
 STUTTER = 10
 
@@ -78,8 +79,16 @@ def lobby(name, spec, seconds, expect):
 # (the human fleet receives no orders, so its firing is not guaranteed). "patrol": every computer-commanded ship
 # (allied computer fleets included, the human's own fleet excluded) that is still afloat sails at least 300 units. "fire": every side fires within FIRE_BY
 # s, and on a side with computer ships one of them fires. "budget": every computer fleet spends most of its victory points.
-# "resolve": the battle ends (one side left) or a ship sinks within the time. PROVISIONAL.
-# Every scenario also checks for panics, grinding, non-finite or far-off positions, runaway entity counts and stutter ("no-stutter" skips the last, only with an open issue).
+# "resolve": the battle ends (one side left) or a ship sinks within the time. "as-player": with --replay, a second replay plays
+# player 1 live (`--as-player 1 --script commands`, the others from the log) and must give the same report (#369 phase 2 E).
+# "lockstep": with --replay, another replay hands every player's orders out as lock-step turns, late and in bursts (`--lockstep 8`),
+# so the tick keeps waiting for them; it must give the same report (#369 phase 3 G).
+# "network": a network match instead of one run (#369 phase 4): two processes on localhost, a host (`--host`, player 0, with the lobby
+# setup and the seed 1) and a joining machine (`--join`, player 1, which gets both from the host), fixed-step with `--script commands` on both (each machine gives
+# only its own player's orders). It fails on a desync (either machine), a refused or broken match, a hang (no report) or two reports
+# that differ. The battle's rules are not judged (the other scenarios do that); skipped with --twice and --replay.
+# PROVISIONAL.
+# Every scenario also checks for panics, non-finite or far-off positions, runaway entity counts and stutter ("no-stutter" skips the last, only with an open issue).
 SCENARIOS = [
     shortcut("ambush", "ambush", 120, {"engage"}),  # starts 514 apart among 22 islands
     shortcut("bayles_stand", "bayles_stand", 120, {"engage"}),  # starts 464 apart
@@ -100,7 +109,52 @@ SCENARIOS = [
     # mixed fleets have not been watched for long; loosen "engage" if the first real runs say so.
     shortcut("red_rover", "red_rover", 120, {"engage"}),
     shortcut("mixed_fleets", "red_rover", 120, set(), fleets=MIXED),
+    # Two humans (#369 phase 2 E): the second human row is a person on its own side, ordered by `--script commands` as a peer's
+    # orders would arrive. With --replay: record, replay from the log, then replay with player 1 live; all three reports equal.
+    lobby(
+        "two_humans",
+        "map=border_dispute;points=1000;limit=10;slots=human,human,2*computer",
+        150,
+        {"patrol", "as-player", "lockstep"},
+    ),
+    lobby(
+        "net_match",
+        "map=border_dispute;points=1000;limit=10;slots=human,human,2*computer",
+        90,
+        {"network"},
+    ),
 ]
+MATCH_END = re.compile(
+    r"desync at tick \d+|the match (?:cannot start|ends at tick \d+): .*"
+)
+
+
+def free_port():
+    """A localhost TCP port nothing listens on now (the host binds it a moment later)."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def match_outcome(texts):
+    """(passed, summary) for the host's and the joining machine's logs of one network match."""
+    for role, text in zip(("host", "joining machine"), texts, strict=True):
+        if "panicked at" in text:
+            return False, f"PANIC on the {role}"
+        m = MATCH_END.search(text)
+        if m:
+            return False, f"the {role}: {m.group(0)}"
+        if not REPORT.search(text):
+            return (
+                False,
+                f"the {role} gave no battle report (crash, hang or wall-clock timeout)",
+            )
+    return same_run(
+        *texts,
+        replayable,
+        "both machines gave the same report",
+        "the two machines gave different reports",
+    )
 
 
 def replay_args(game_args):
@@ -217,12 +271,29 @@ def evaluate(report, expect, fire_by=FIRE_BY):
         fails.append(
             f"stutter: {frames['over_50']} frames over 50 ms (worst {frames['worst']:.0f} ms)"
         )
-    for s in report["ships"]:
-        if computer(s) and s["worst_contact"] > GRIND:
-            fails.append(
-                f"{s['class']} ({s['side']}) ground on scenery for {s['worst_contact']} s"
-            )
     return fails
+
+
+def recorded(log):
+    """(passed, summary) for the recorded run of `--replay`: it ran and its report is sane. The battle's rules are not judged here: a
+    normal-clock run is a different battle every time, so a rule failure in it could not be reproduced. The default mode judges them
+    on fixed-step, seeded battles, which repeat exactly; this mode only asks that the replay gives the same report."""
+    if "panicked at" in log:
+        return False, "PANIC"
+    m = REPORT.search(log)
+    if not m:
+        return False, "no battle report (crash or wall-clock timeout)"
+    fails = sanity(json.loads(m[1]).get("sanity", {}))
+    return not fails, "; ".join(fails) or "recorded"
+
+
+def longest_contact(report):
+    """' longest scenery contact ...' for the summary line, or '' when no computer ship touched scenery."""
+    ships = [s for s in report["ships"] if computer(s) and s["worst_contact"] > 0]
+    if not ships:
+        return ""
+    s = max(ships, key=lambda s: s["worst_contact"])
+    return f"; longest scenery contact {s['worst_contact']:.1f} s ({s['class']}, {s['side']})"
 
 
 def outcome(log, expect, fire_by=FIRE_BY):
@@ -241,7 +312,9 @@ def outcome(log, expect, fire_by=FIRE_BY):
     fleets = [f for f in report.get("fleets", []) if not f["human"]]
     if fleets:
         sides += f"; computer fleets spent {sum(f['spent'] for f in fleets)}/{sum(f['budget'] for f in fleets)} points"
-    return not fails, "; ".join(fails) or f"ok at {report['time']:.0f} s ({sides})"
+    return not fails, "; ".join(
+        fails
+    ) or f"ok at {report['time']:.0f} s ({sides}){longest_contact(report)}"
 
 
 def deterministic(on):
@@ -275,7 +348,8 @@ def main():
         "--replay",
         action="store_true",
         help="play each scenario on the normal clock with `--script commands` recording a command log (PROCYON_COMMANDS), "
-        "replay the log (`--replay`; a lobby scenario from the log alone), and fail when the two reports differ",
+        "replay the log (`--replay`; a lobby scenario from the log alone), and fail when the two reports differ (the battle's "
+        "rules are not judged in this mode)",
     )
     args = ap.parse_args()
     chosen = [s for s in SCENARIOS if not args.names or s.name in args.names]
@@ -305,16 +379,47 @@ def main():
             expect = expect | {"no-stutter"}
         start = time.monotonic()
         log = out / f"{name}.log"
-        extra, env_extra = deterministic(args.twice)
+        if "network" in expect:
+            if args.twice or args.replay:
+                return (
+                    True,
+                    f"skip {name:<16} (a network match; not with --twice or --replay)",
+                )
+            texts = play_match(name, game_args, seconds)
+            passed, summary = match_outcome(texts)
+            line = f"{'ok  ' if passed else 'FAIL'} {name:<16} {time.monotonic() - start:3.0f}s {summary}"
+            if not passed:
+                line += f"\n    rerun: python3 -m tools.battle_check {name}   (logs: {out / name}.host.log, .join.log)"
+            return passed, line
+        # Fixed-step and seeded, so a failure reproduces with the rerun line below (#536: a seed plays the same battle every run).
+        extra, env_extra = deterministic(True)
         if args.replay:
             extra, env_extra = (
                 ["--script", "commands"],
                 {"PROCYON_COMMANDS": str(log.with_suffix(".commands.jsonl"))},
             )
         text = play(name, game_args, seconds, log, extra, env_extra)
-        passed, summary = outcome(text, expect, FIRE_BY_FOR.get(name, FIRE_BY))
+        passed, summary = (
+            recorded(text)
+            if args.replay
+            else outcome(text, expect, FIRE_BY_FOR.get(name, FIRE_BY))
+        )
         if passed and args.replay:
             passed, summary = replay(name, game_args, seconds, text, log)
+        if passed and args.replay and "as-player" in expect:
+            passed, summary = replay(
+                name,
+                game_args,
+                seconds,
+                text,
+                log,
+                ["--as-player", "1", "--script", "commands"],
+                "as-player",
+            )
+        if passed and args.replay and "lockstep" in expect:
+            passed, summary = replay(
+                name, game_args, seconds, text, log, ["--lockstep", "8"], "lockstep"
+            )
         if passed and args.twice:
             passed, summary = same_run(
                 text,
@@ -334,9 +439,10 @@ def main():
             )
         return passed, line
 
-    def replay(name, game_args, seconds, text, log):
+    def replay(name, game_args, seconds, text, log, live=(), tag="replay"):
         """(same, why) for the recorded run `text` (log `log`) and a replay of its command log. A lobby scenario replays from the
-        log alone (`--replay <file>`, no `--lobby`): the log's header holds the lobby's whole setup."""
+        log alone (`--replay <file>`, no `--lobby`): the log's header holds the lobby's whole setup. `live`: more arguments, such as
+        `--as-player 1 --script commands` (that player's orders come live, the others' from the log); `tag` names its log."""
         commands = log.with_suffix(".commands.jsonl")
         if not commands.exists():
             return False, f"the run wrote no command log ({commands})"
@@ -344,17 +450,58 @@ def main():
             name,
             replay_args(game_args),
             seconds,
-            out / f"{name}.replay.log",
-            ["--replay", str(commands)],
+            out / f"{name}.{tag}.log",
+            ["--replay", str(commands), *live],
             {},
         )
+        what = "the replay" if not live else f"the replay with {' '.join(live)}"
+        # The desync check (#369 phase 3 H) stops a replay at the first state hash that differs from the recording's.
+        desync = re.search(r"desync at tick \d+", again)
+        if desync:
+            return (
+                False,
+                f"{what} stopped: {desync.group(0)} (log: {out / f'{name}.{tag}.log'})",
+            )
         return same_run(
             text,
             again,
             replayable,
-            "the replay gave the same report",
-            "the replay gave a different report",
+            f"{what} gave the same report",
+            f"{what} gave a different report",
         )
+
+    def play_match(name, game_args, seconds):
+        """Plays one network match: the host and the joining machine at once, each in its own scratch folder; returns both logs."""
+        port = free_port()
+        base = [*deterministic(True)[0], "--script", "commands"]
+        # The joining machine starts without --lobby and --seed: it asks the host for them (#369 phase 4 C).
+        unseeded = [
+            a
+            for i, a in enumerate(base)
+            if a != "--seed" and base[i - 1 : i] != ["--seed"]
+        ]
+        roles = [
+            ("host", game_args, [*base, "--host", str(port), "--as-player", "0"]),
+            (
+                "join",
+                replay_args(game_args),
+                [*unseeded, "--join", f"127.0.0.1:{port}", "--as-player", "1"],
+            ),
+        ]
+        with ThreadPoolExecutor(2) as pool:
+            futures = [
+                pool.submit(
+                    play,
+                    name,
+                    args,
+                    seconds,
+                    out / f"{name}.{role}.log",
+                    extra,
+                    {},
+                )
+                for role, args, extra in roles
+            ]
+            return [f.result() for f in futures]
 
     def play(name, game_args, seconds, log, extra, env_extra):
         """Plays one scenario in its own display and scratch XDG_DATA_HOME; returns the log text."""
@@ -380,7 +527,10 @@ def main():
             ]
             # Wall-clock cap for a hung run (below ~10 fps the game runs slower than asked; a fixed-step run needs one frame per tick); a timeout reports no battle.
             run_logged(cmd, log, env, seconds * (4 if extra else 1) + 120, launch.mode)
-        return gamelog.read(log, r"panicked at|battle report")
+        return gamelog.read(
+            log,
+            r"panicked at|battle report|desync at tick|the match (?:cannot start|ends)",
+        )
 
     start = time.monotonic()
     with ThreadPoolExecutor(jobs) as pool:

@@ -1,6 +1,7 @@
 use super::*;
 use crate::EngineOrder;
 use crate::PlayerShip;
+use bevy::math::ops;
 
 use crate::testutil::asset_app;
 
@@ -76,15 +77,45 @@ fn gunners_shorten_reload() {
 }
 
 #[test]
-fn damage_scales_with_side_and_difficulty() {
-    assert_eq!(side_damage_scale(true, false, 1, false), 2.0);
-    assert_eq!(side_damage_scale(false, true, 1, false), 0.5);
-    assert_eq!(side_damage_scale(false, true, 0, false), 0.25);
-    assert_eq!(side_damage_scale(true, false, 0, false), 3.0, "Easy is x3 out, not the inverse of x0.25 in");
-    assert_eq!(side_damage_scale(true, false, 2, false), 1.0);
-    assert_eq!(side_damage_scale(false, false, 0, false), 1.0, "computer on computer");
-    assert_eq!(side_damage_scale(true, true, 0, false), 1.0, "on an ally");
-    assert_eq!(side_damage_scale(true, false, 1, true), 1.0, "our base hits computer ships at x1 on Normal");
+fn damage_scales_by_owner_and_difficulty() {
+    use super::difficulty::factor;
+    // factor(level, networked, attacker human, victim human, base)
+    assert_eq!(factor(1, false, true, false, false), 2.0);
+    assert_eq!(factor(1, false, false, true, false), 0.5);
+    assert_eq!(factor(0, false, false, true, false), 0.25);
+    assert_eq!(factor(0, false, true, false, false), 3.0, "Easy is x3 out, not the inverse of x0.25 in");
+    assert_eq!(factor(2, false, true, false, false), 1.0);
+    assert_eq!(factor(0, false, false, false, false), 1.0, "computer on computer");
+    assert_eq!(factor(0, false, true, true, false), 0.25, "the victim decides first: a human's hit on a human's ship is incoming");
+    assert_eq!(factor(1, false, true, false, true), 1.0, "our base hits computer ships at x1 on Normal");
+    for (a, v) in [(true, false), (false, true), (true, true)] {
+        assert_eq!(factor(0, true, a, v, false), 1.0, "a networked match takes no factor");
+    }
+}
+
+/// Who counts as a human player's ship goes by owner (`commands::Players`), whatever the side: an allied computer fleet's ships are
+/// not, a second human's are, and a match with two humans is networked, so it takes no factor (#692).
+#[test]
+fn the_difficulty_factor_keys_on_the_owner_and_skips_a_networked_match() {
+    use crate::commands::{Player, PlayerId, Players};
+    use crate::ship::FleetMember;
+    let player = |owner: &str, side, human| Player { owner: owner.into(), side, human };
+    let one = Players { list: [(PlayerId(0), player("Player0", Side::Player, true)), (PlayerId(1), player("Player1", Side::Player, false))].into(), local: PlayerId(0) };
+    let f = super::difficulty::Factors::new(1, Some(&one), None);
+    let (mine, ally) = (FleetMember("Player0".into(), 0), FleetMember("Player1".into(), 0));
+    assert!(f.human(None, Some(&mine), Side::Player) && !f.human(None, Some(&ally), Side::Player), "an allied computer fleet is not human");
+    assert_eq!(f.scale(None, f.human(None, Some(&ally), Side::Player), false), 1.0, "an ally's fire is not scaled");
+    assert_eq!(f.scale(Some(f.human(None, Some(&ally), Side::Player)), false, false), 1.0, "an ally's shells hit at x1");
+    assert_eq!(f.scale(Some(true), false, false), 2.0);
+    assert!(!f.networked());
+    let two = Players { list: [(PlayerId(0), player("Player0", Side::Player, true)), (PlayerId(1), player("Player1", Side(1), true))].into(), local: PlayerId(0) };
+    let f = super::difficulty::Factors::new(0, Some(&two), None);
+    assert!(f.networked() && f.human(None, Some(&ally), Side(1)), "the second human's ships are human on any team");
+    assert_eq!(f.scale(Some(true), true, false), 1.0, "networked: no factor");
+    // A mission ship goes by its mission owner (mission 2's allied SS Coventry is the script's computer).
+    let campaign = Players { list: [(PlayerId(0), player("Player", Side::Player, true))].into(), local: PlayerId(0) };
+    let f = super::difficulty::Factors::new(1, Some(&campaign), None);
+    assert!(f.human(Some(&"Player".into()), None, Side::Player) && !f.human(Some(&"Coventry".into()), None, Side::Player));
 }
 
 #[test]
@@ -258,14 +289,14 @@ fn hostile_island_towers_shoot_the_player_and_neutral_ones_do_not() {
     for e in old_shells {
         app.world_mut().despawn(e);
     }
-    app.insert_resource(Target::default()).add_systems(Update, (crate::tick_start.before(fire), fire.after(base_fire), shells.after(fire)));
+    app.add_systems(Update, (crate::tick_start.before(fire), fire.after(base_fire), shells.after(fire)));
     let mut lancer_fired = false;
     for mount in &lib.classes[class].mounts {
         let tower = mount.parent.unwrap();
         let aim = mount.pos;
         let world_aim = app.world().get::<Transform>(hostile).unwrap().transform_point(aim);
         app.world_mut().get_mut::<Transform>(player_ship).unwrap().translation = (world_aim + Vec3::Z * 100.0).with_y(0.0);
-        *app.world_mut().resource_mut::<Target>() = Target(Some(hostile), Some(aim), default());
+        order_target(app.world_mut(), Some(hostile), Some(aim), ManualFire { auto: true, ..default() });
         for _ in 0..1200 {
             app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
             app.update();
@@ -389,7 +420,6 @@ fn the_command_ship_holds_fire_until_an_enemy_is_clicked() {
         .insert_resource(SimRng::new(7))
         .init_resource::<crate::scenario::Difficulty>()
         .insert_resource(Look { mesh: default(), shell: default(), enemy_shell: default() })
-        .insert_resource(Target::default())
         .init_resource::<crate::environment::Sensors>()
         .add_systems(PreUpdate, crate::environment::refresh_sensors)
         .add_systems(Update, (crate::tick_start.before(fire), fire, shells.after(fire)));
@@ -415,8 +445,58 @@ fn the_command_ship_holds_fire_until_an_enemy_is_clicked() {
         app.world_mut().query::<&Shell>().iter(app.world()).any(|s| s.shooter == me)
     };
     assert!(!run(&mut app), "no auto-engage: an enemy in range is not a target until clicked");
-    *app.world_mut().resource_mut::<Target>() = Target(Some(enemy), None, default());
+    order_target(app.world_mut(), Some(enemy), None, ManualFire { auto: true, ..default() });
     assert!(run(&mut app), "the clicked enemy is engaged");
+}
+
+/// A human's secondary fires at its captain's target, as a computer ship does (the original gives it the computer captain's pick,
+/// procyon-re Q4), not at the nearest enemy: here a nearer enemy on its other beam is left alone.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_humans_secondary_fires_at_its_captains_target_not_the_nearest_enemy() {
+    let mut app = asset_app();
+    app.add_message::<Sfx>()
+        .add_message::<Fired>()
+        .add_message::<Hit>()
+        .add_message::<Destroyed>()
+        .add_message::<Detonate>()
+        .add_message::<Shoot>()
+        .add_message::<crate::decals::Scar>()
+        .init_resource::<Time>()
+        .init_resource::<FxLib>()
+        .insert_resource(crate::testutil::lib())
+        .insert_resource(SimRng::new(7))
+        .init_resource::<crate::scenario::Difficulty>()
+        .insert_resource(Look { mesh: default(), shell: default(), enemy_shell: default() })
+        .init_resource::<crate::environment::Sensors>()
+        .add_systems(PreUpdate, crate::environment::refresh_sensors)
+        .add_systems(Update, (crate::tick_start.before(fire), fire, shells.after(fire)));
+    let assets = app.world().resource::<AssetServer>().clone();
+    let lib = crate::testutil::lib();
+    let c = lib.index("Ship_Navy_Frigate");
+    let ship = |side| Ship { heading: 0.0, ..Ship::new(c, side) };
+    let spawn = |app: &mut App, side, x: f32| {
+        let e = app.world_mut().spawn((Transform::from_xyz(x, 0.0, 0.0), ship(side), Health::new(&lib.classes[c]), Fires::default())).id();
+        let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, e, c);
+        app.world_mut().entity_mut(e).insert(states);
+        app.world_mut().flush();
+        e
+    };
+    // The human's command ship far off, its secondary between a near enemy (port beam) and its captain's target (starboard).
+    let command = spawn(&mut app, Side::Player, 0.0);
+    app.world_mut().entity_mut(command).insert(crate::commands::Commander(crate::commands::PlayerId(0)));
+    let secondary = spawn(&mut app, Side::Player, 400.0);
+    let near = spawn(&mut app, Side::Enemy, 350.0);
+    let target = spawn(&mut app, Side::Enemy, 470.0);
+    app.world_mut().get_mut::<crate::ship::TargetSlot>(secondary).unwrap().0 = Some(crate::ship::Held { target, age: 0.0, aim: Some(Vec3::ZERO), can_override: true });
+    let mut aimed = std::collections::HashSet::new();
+    for _ in 0..200 {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
+        app.update();
+        aimed.extend(app.world_mut().query::<&Shell>().iter(app.world()).filter(|s| s.shooter == secondary).filter_map(|s| s.target));
+    }
+    assert!(aimed.contains(&target), "the secondary engages its captain's target: {aimed:?}");
+    assert!(!aimed.contains(&near), "and leaves the nearer enemy alone");
 }
 
 #[test]
@@ -436,8 +516,6 @@ fn a_skirmish_computer_ship_with_a_map_script_fires_at_its_captains_target() {
         .insert_resource(SimRng::new(7))
         .init_resource::<crate::scenario::Difficulty>()
         .insert_resource(Look { mesh: default(), shell: default(), enemy_shell: default() })
-        .insert_resource(Target::default())
-        .init_resource::<crate::ship::CaptainTargets>()
         .init_resource::<crate::environment::Sensors>()
         .add_systems(PreUpdate, crate::environment::refresh_sensors)
         .add_systems(Update, (crate::tick_start.before(fire), fire, shells.after(fire)));
@@ -457,7 +535,7 @@ fn a_skirmish_computer_ship_with_a_map_script_fires_at_its_captains_target() {
     // A skirmish map script tags every ship with MissionShip; there is no campaign Mission, so no rules AI sets its target.
     let enemy = spawn(&mut app, Side::Enemy, 60.0);
     app.world_mut().entity_mut(enemy).insert(crate::campaign::MissionShip { visible: true, ..default() });
-    app.world_mut().resource_mut::<crate::ship::CaptainTargets>().0.insert(enemy, (me, 0.0, Vec3::ZERO, true));
+    app.world_mut().get_mut::<crate::ship::TargetSlot>(enemy).unwrap().0 = Some(crate::ship::Held { target: me, age: 0.0, aim: Some(Vec3::ZERO), can_override: true });
     let mut bullets = std::collections::HashSet::new();
     for _ in 0..200 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
@@ -486,7 +564,6 @@ fn the_command_ship_damages_a_clicked_hostile_skirmish_base() {
         .insert_resource(SimRng::new(7))
         .init_resource::<crate::scenario::Difficulty>()
         .insert_resource(Look { mesh: default(), shell: default(), enemy_shell: default() })
-        .insert_resource(Target::default())
         .init_resource::<crate::environment::Sensors>()
         .add_systems(PreUpdate, crate::environment::refresh_sensors)
         .add_systems(Update, (crate::tick_start.before(fire), fire, shells.after(fire)));
@@ -508,7 +585,7 @@ fn the_command_ship_damages_a_clicked_hostile_skirmish_base() {
     let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, base, class);
     app.world_mut().entity_mut(base).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states));
     app.world_mut().flush();
-    *app.world_mut().resource_mut::<Target>() = Target(Some(base), None, default());
+    order_target(app.world_mut(), Some(base), None, ManualFire { auto: true, ..default() });
     for _ in 0..600 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
@@ -541,7 +618,6 @@ fn a_destroyed_base_part_blasts() {
         .insert_resource(SimRng::new(7))
         .init_resource::<crate::scenario::Difficulty>()
         .insert_resource(Look { mesh: default(), shell: default(), enemy_shell: default() })
-        .insert_resource(Target::default())
         .init_resource::<crate::environment::Sensors>()
         .add_systems(PreUpdate, crate::environment::refresh_sensors)
         .init_resource::<Blasts>()
@@ -569,7 +645,7 @@ fn a_destroyed_base_part_blasts() {
             *h = h.min(1.0);
         }
     }
-    *app.world_mut().resource_mut::<Target>() = Target(Some(base), None, default());
+    order_target(app.world_mut(), Some(base), None, ManualFire { auto: true, ..default() });
     for _ in 0..600 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
@@ -776,12 +852,16 @@ fn torpedo_guidance_launch_coast_and_moving_target_intercept() {
     let old_y = p.y;
     let next = guide_torpedo(p, &mut v, &mut spin, 16.0, None, true, physics, 0.1);
     assert_eq!(next.y, old_y, "lost target must stop altitude tracking");
-    // A torpedo that lost its target cuts its thrust and slows to rest.
-    let before = v.with_y(0.0).length();
-    for i in 0..600 {
-        guide_torpedo(p, &mut v, &mut spin, 20.0 + i as f32 * 0.1, None, false, physics, 0.1);
+    // A torpedo that lost its target keeps its thrust and flies straight on (#712): it never comes to rest.
+    spin = 0.0;
+    let (before, heading) = (v.with_y(0.0).length(), crate::geom::heading_of(v));
+    let mut q = p;
+    for i in 0..100 {
+        q = guide_torpedo(q, &mut v, &mut spin, 20.0 + i as f32 * 0.1, None, true, physics, 0.1);
     }
-    assert!(before > 1.0 && v.with_y(0.0).length() < before * 0.01, "thrustless torpedo comes to rest ({before} -> {})", v.length());
+    assert!(before > 1.0 && v.with_y(0.0).length() >= before * 0.99, "a torpedo with no target keeps its speed ({before} -> {})", v.length());
+    assert!(crate::angdiff(crate::geom::heading_of(v), heading).abs() < 1e-3, "and its heading");
+    assert!(q.distance(p) > before * 5.0, "and flies on");
 }
 
 #[test]
@@ -880,15 +960,20 @@ fn computer_ships_use_their_own_crew_for_repair() {
     let class = &lib.classes[c];
     let slots = |skill: Skill, role: usize| {
         let boardable = Boardable::ship(&class.name, skill, true);
-        let generic = crate::crew_arms::fallback_posts(false, Some(&boardable), &class.name);
+        let generic = crate::crew_arms::fallback_posts(false, Some(&boardable), class);
         damage::crew_slots(crate::scenario::SpawnIndex(0), class, generic.as_ref(), role, "engineering")
     };
     let (green, elite) = (slots(Skill::Green, 4), slots(Skill::Elite, 5));
     assert!(!green.is_empty() && green.iter().all(|v| (0.3..=0.45).contains(v)), "green engineers {green:?}");
     assert!(!elite.is_empty() && elite.iter().all(|v| (0.8..=1.0).contains(v)), "elite riggers {elite:?}");
-    // The player's side keeps its own rule: no crew record, no generic crew.
+    // A human player's ship keeps its own rule: no crew record, no generic crew.
     let boardable = Boardable::ship(&class.name, Skill::Elite, true);
-    assert!(crate::crew_arms::fallback_posts(true, Some(&boardable), &class.name).is_none());
+    assert!(crate::crew_arms::fallback_posts(true, Some(&boardable), class).is_none());
+    // The generic crewman is the hull's faction's (#719): a Pirate hull carries the Pirate crew, a Procyon hull the Procyon one.
+    let crewman = |name: &str| crate::crew_arms::fallback_posts(false, Some(&boardable), &lib.classes[lib.index(name)]).map(|p| p.0[1][0].clone());
+    assert_eq!(crewman("Ship_Pirate_Barque").as_deref(), Some("Crew_General_Pirate_Elite"));
+    assert_eq!(crewman("Ship_Procyon_Submersible").as_deref(), Some("Crew_General_Procyon_Elite"));
+    assert_eq!(crewman("Ship_Navy_Cutter").as_deref(), Some("Crew_General_Navy_Elite"));
     // A computer ship without a crew record carries rating-1 hands in every slot.
     let none = damage::crew_slots(crate::scenario::SpawnIndex(0), class, None, 4, "engineering");
     assert!(none.iter().all(|v| (*v - 0.1).abs() < 1e-6));
@@ -1338,7 +1423,7 @@ fn tower_aim_point_is_reachable_over_the_island_terrain() {
             for k in 0..72 {
                 let a = k as f32 * 5f32.to_radians();
                 let w = tf.transform_point(c);
-                let from = Vec3::new(w.x + r * a.cos(), 3.0, w.z + r * a.sin());
+                let from = Vec3::new(w.x + r * ops::cos(a), 3.0, w.z + r * ops::sin(a));
                 let clear = |local: Vec3| {
                     let to = tf.transform_point(local);
                     let len = from.distance(to);
@@ -1438,6 +1523,89 @@ fn a_new_shell_first_moves_in_the_tick_after_it_was_created() {
     assert!((z + 3.3).abs() < 1e-3, "next tick: one step of 0.033 s at 100 units/s, got {z}");
 }
 
+/// A torpedo that outlives its `Lifetime` goes off with its impact sound (#712); a cannon shell just disappears.
+#[test]
+#[ignore = "needs imported assets"]
+fn an_expiring_torpedo_plays_its_impact_and_a_shell_does_not() {
+    for (gun, torpedo) in [("Gun_Torpedo", true), ("Gun_CannonBall_Heavy", false)] {
+        let mut app = App::new();
+        let lib = crate::testutil::lib();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_resource::<Time>()
+            .init_resource::<FxLib>()
+            .insert_resource(SimRng::new(7))
+            .init_resource::<crate::scenario::Difficulty>()
+            .add_message::<Sfx>()
+            .add_message::<Hit>()
+            .add_message::<Destroyed>()
+            .add_message::<Detonate>()
+            .add_message::<Shoot>()
+            .add_message::<crate::decals::Scar>()
+            .insert_resource(Spawn(None))
+            .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
+        let bullet = lib.guns[gun].bullet.clone();
+        let shell = Shell { lifetime: 0.05, hp: 1.0, ..test_shell(&lib, &bullet, Entity::PLACEHOLDER) };
+        app.insert_resource(lib);
+        app.world_mut().resource_mut::<Spawn>().0 = Some(shell);
+        let mut sounds = vec![];
+        for _ in 0..5 {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.033));
+            app.update();
+            sounds.extend(app.world_mut().resource_mut::<Messages<Sfx>>().drain().map(|s| s.name));
+        }
+        assert_eq!(sounds.iter().any(|n| n.contains("Torpedo_Impact")), torpedo, "{gun}: {sounds:?}");
+    }
+}
+
+/// A torpedo whose target is despawned mid-flight (a ship destroyed and removed) does not hang (#712): it keeps flying at its speed
+/// and goes off with its impact when its lifetime ends.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_torpedo_whose_target_is_despawned_flies_on_and_goes_off_at_its_lifetime() {
+    let mut app = App::new();
+    let lib = crate::testutil::lib();
+    app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+        .init_resource::<Time>()
+        .init_resource::<FxLib>()
+        .insert_resource(SimRng::new(7))
+        .init_resource::<crate::scenario::Difficulty>()
+        .add_message::<Sfx>()
+        .add_message::<Hit>()
+        .add_message::<Destroyed>()
+        .add_message::<Detonate>()
+        .add_message::<Shoot>()
+        .add_message::<crate::decals::Scar>()
+        .insert_resource(Spawn(None))
+        .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
+    let gone = app.world_mut().spawn_empty().id();
+    let bullet = lib.guns["Gun_Torpedo"].bullet.clone();
+    let speed = lib.bullets[&bullet].physics.as_ref().expect("a torpedo has WOT physics").max_speed;
+    let shell = Shell { vel: Vec3::NEG_Z * speed, age: 1.0, lifetime: 2.0, hp: 1.0, target: Some(gone), ..test_shell(&lib, &bullet, Entity::PLACEHOLDER) };
+    app.insert_resource(lib);
+    app.world_mut().resource_mut::<Spawn>().0 = Some(shell);
+    let step = |app: &mut App| {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.033));
+        app.update();
+        app.world_mut().resource_mut::<Messages<Sfx>>().drain().map(|s| s.name).collect::<Vec<_>>()
+    };
+    step(&mut app);
+    app.world_mut().despawn(gone);
+    let torpedo = |app: &mut App| app.world_mut().query::<(&Shell, &Transform)>().iter(app.world()).map(|(s, t)| (s.vel, t.translation, s.target)).next();
+    let (mut sounds, mut last) = (vec![], torpedo(&mut app).expect("in flight").1);
+    for i in 0..15 {
+        sounds.extend(step(&mut app));
+        let (vel, at, target) = torpedo(&mut app).expect("still in flight before its lifetime ends");
+        assert_eq!(target, None, "the lost target is dropped");
+        assert!(vel.length() > speed * 0.95, "tick {i}: it keeps its speed ({})", vel.length());
+        assert!(at.distance(last) > speed * 0.033 * 0.9, "tick {i}: it moves on");
+        last = at;
+    }
+    for _ in 0..30 {
+        sounds.extend(step(&mut app));
+    }
+    assert!(sounds.iter().any(|n| n.contains("Torpedo_Impact")), "it goes off at its lifetime's end: {sounds:?}");
+}
+
 /// The rejection list holds a shell's firer for its first second: the list is emptied on the first tick whose age is 1.0 s or more,
 /// which with 0.033 s ticks is the 31st (1.023 s), and again every 31 ticks after that.
 #[test]
@@ -1534,7 +1702,6 @@ fn a_dual_mount_launches_a_shell_from_every_muzzle_on_each_shot() {
         .insert_resource(SimRng::new(7))
         .init_resource::<crate::scenario::Difficulty>()
         .insert_resource(Look { mesh: default(), shell: default(), enemy_shell: default() })
-        .insert_resource(Target::default())
         .init_resource::<crate::environment::Sensors>()
         .add_systems(PreUpdate, crate::environment::refresh_sensors)
         .add_systems(Update, (crate::tick_start.before(fire), fire, shells.after(fire)));
@@ -1552,7 +1719,7 @@ fn a_dual_mount_launches_a_shell_from_every_muzzle_on_each_shot() {
     let me = spawn(&mut app, Side::Player, 0.0);
     app.world_mut().entity_mut(me).insert(PlayerShip);
     let enemy = spawn(&mut app, Side::Enemy, 60.0);
-    *app.world_mut().resource_mut::<Target>() = Target(Some(enemy), None, default());
+    order_target(app.world_mut(), Some(enemy), None, ManualFire { auto: true, ..default() });
     let (mut dual_shots, mut single_shots) = (0, 0);
     let mut seen = std::collections::HashSet::new();
     for _ in 0..400 {
@@ -1606,8 +1773,8 @@ fn a_sunk_ship_is_removed_at_the_start_of_the_tick_after_its_breakup() {
     assert!(app.world().get_entity(e).is_err(), "gone at the start of the next tick");
 }
 
-/// Lancer bolts the player's Comet launches in its first burst, with the enemy clicked or with panic fire alone.
-fn comet_lancer_burst(panic: bool) -> usize {
+/// The player's Comet (Navy Torpedo) and a Pirate Sloop 60 units off its bow, with the gunnery systems; and the Comet's lancer bank.
+fn comet_and_sloop() -> (App, Entity, Entity, usize) {
     let mut app = asset_app();
     app.add_message::<Sfx>()
         .add_message::<Fired>()
@@ -1622,7 +1789,6 @@ fn comet_lancer_burst(panic: bool) -> usize {
         .insert_resource(SimRng::new(7))
         .init_resource::<crate::scenario::Difficulty>()
         .insert_resource(Look { mesh: default(), shell: default(), enemy_shell: default() })
-        .insert_resource(Target::default())
         .init_resource::<crate::environment::Sensors>()
         .add_systems(PreUpdate, crate::environment::refresh_sensors)
         .add_systems(Update, (crate::tick_start.before(fire), fire, shells.after(fire)));
@@ -1640,7 +1806,14 @@ fn comet_lancer_burst(panic: bool) -> usize {
     let me = spawn(&mut app, "Ship_Navy_Torpedo", Side::Player, Vec3::ZERO);
     app.world_mut().entity_mut(me).insert(PlayerShip);
     let enemy = spawn(&mut app, "Ship_Pirate_Sloop", Side::Enemy, Vec3::new(10.0, 0.0, -60.0));
-    *app.world_mut().resource_mut::<Target>() = Target((!panic).then_some(enemy), None, GroundFire { panic, ..default() });
+    let lancer = lib.classes[lib.index("Ship_Navy_Torpedo")].mounts.iter().find(|m| m.gun.contains("Lancer")).expect("the Comet's lancer").bank;
+    (app, me, enemy, lancer)
+}
+
+/// Lancer bolts the player's Comet launches in its first burst, with the enemy clicked or with panic fire alone.
+fn comet_lancer_burst(panic: bool) -> usize {
+    let (mut app, me, enemy, _) = comet_and_sloop();
+    order_target(app.world_mut(), (!panic).then_some(enemy), None, ManualFire { panic, auto: true, ..default() });
     let (mut bolts, mut first) = (std::collections::HashSet::new(), None);
     // The first burst (0.75 s from first to last bolt), not the next (3.5 s reload).
     for i in 0..200 {
@@ -1662,6 +1835,32 @@ fn comet_lancer_burst(panic: bool) -> usize {
 fn a_lancer_burst_is_whole_when_clicked_and_in_panic_fire() {
     assert_eq!(comet_lancer_burst(false), 4, "clicked enemy");
     assert_eq!(comet_lancer_burst(true), 4, "panic fire");
+}
+
+/// Lancer bolts the player's Comet launches in 6 s at a clicked Sloop, under the manual fire orders `fire` gives for its lancer bank.
+fn comet_bolts_in_six_seconds(fire: impl Fn(usize) -> ManualFire) -> usize {
+    let (mut app, me, enemy, lancer) = comet_and_sloop();
+    order_target(app.world_mut(), Some(enemy), None, fire(lancer));
+    let mut bolts = std::collections::HashSet::new();
+    for _ in 0..300 {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.02));
+        app.update();
+        bolts.extend(app.world_mut().query::<(Entity, &Shell)>().iter(app.world()).filter(|(_, s)| s.shooter == me && s.bullet.contains("Lancer")).map(|(e, _)| e));
+    }
+    bolts.len()
+}
+
+/// A click on a bank's icon fires that bank once (the manual: "a bank icon fires only that bank"), and so does a click on the
+/// enemy, as in the original; only with auto fire on (not retail, #703) do the guns fire at the clicked enemy on every reload.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_bank_click_fires_that_bank_once_and_only_auto_fire_keeps_firing() {
+    let on = comet_bolts_in_six_seconds(|_| ManualFire { auto: true, ..default() });
+    assert!(on > 4, "auto fire on: a burst every reload ({on} bolts)");
+    assert_eq!(comet_bolts_in_six_seconds(|_| ManualFire::default()), 0, "the default: nothing without a click");
+    assert_eq!(comet_bolts_in_six_seconds(|bank| ManualFire { bank: Some(bank), ..default() }), 4, "one click: one whole burst");
+    assert_eq!(comet_bolts_in_six_seconds(|bank| ManualFire { bank: Some(bank + 100), ..default() }), 0, "another bank's click");
+    assert_eq!(comet_bolts_in_six_seconds(|_| ManualFire { volley: true, ..default() }), 4, "a click on the enemy: every ready bank, once");
 }
 
 #[test]
@@ -1827,7 +2026,6 @@ fn test_shell(lib: &Library, bullet: &str, shooter: Entity) -> Shell {
         base: false,
         ricochet: -1000.0,
         mine_scan: Default::default(),
-        lost_target: false,
     }
 }
 
@@ -1847,4 +2045,10 @@ fn a_computer_ship_shoots_animals_hostile_to_its_own_side_not_the_humans() {
     table.set(reds, dragons, true);
     assert!(!hit(1, reds, &table), "allied with its side: never");
     assert!(hit(2, reds, &table) && hit(2, Side::Player, &table), "a rock is anyone's");
+}
+
+/// The command ship's attack click (`spot` in the target's frame) and manual fire, as its player's orders leave them.
+fn order_target(w: &mut World, target: Option<Entity>, spot: Option<Vec3>, fire: ManualFire) {
+    let e = w.query_filtered::<Entity, With<crate::PlayerShip>>().single(w).expect("a command ship");
+    w.entity_mut(e).insert((crate::ship::TargetSlot::order(target, spot), fire));
 }

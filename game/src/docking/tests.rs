@@ -1,5 +1,6 @@
 use super::*;
 use crate::EngineOrder;
+use crate::Side;
 use std::time::Duration;
 
 #[test]
@@ -46,7 +47,7 @@ fn mission_two_base_docking_from_the_far_side_reaches_the_dock_round_the_island(
     let dockee = dockee.unwrap();
     let (s, h) = ship(&lib, "Ship_Navy_Torpedo", Side::Player);
     let me = app.world_mut().spawn((Transform::from_translation(start), s, h, PlayerShip, crate::collision::Drift::default())).id();
-    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: None, dockee });
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: me, dockee });
     tick(&mut app, 0.1);
     tick(&mut app, 0.1);
     // The original plans no route: one approach point on the dock axis, and the collision avoider bends the course round the island.
@@ -84,7 +85,7 @@ fn docks_at_island(map: &str, island: &str, class: &str, start: Vec3, secs: u32)
     }
     let (s, h) = ship(&lib, class, Side::Enemy);
     let me = app.world_mut().spawn((Transform::from_translation(start), s, h, crate::collision::Drift::default())).id();
-    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: Some(me), dockee: dockee.unwrap() });
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: me, dockee: dockee.unwrap() });
     (0..secs * 10).any(|_| {
         tick(&mut app, 0.1);
         app.world().get::<Docker>(me).is_some_and(Docker::is_docked)
@@ -121,7 +122,7 @@ fn coventry_docks_and_repairs_at_norville_on_the_flight_plane() {
     h.core *= 0.25;
     let start = point + axis * lib.classes[s.class].length * 2.0;
     let me = app.world_mut().spawn((Transform::from_translation(start), s, h, crate::collision::Drift::default())).id();
-    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: Some(me), dockee });
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: me, dockee });
     for _ in 0..6000 {
         tick(&mut app, 0.1);
         if app.world().get::<Docker>(me).is_some_and(Docker::is_docked) {
@@ -174,6 +175,32 @@ fn computer_ship_with_two_half_sections_sails_for_the_nearest_dock() {
     assert_eq!(app.world().get::<Docker>(two).map(|d| d.dockee), Some(near));
     assert!(app.world().get::<Docker>(one).is_none() && app.world().get::<Docker>(ours).is_none());
     assert!(!needs_repair(&lib, &ship(&lib, "Ship_Pirate_Barque", Side::Enemy).0, &ship(&lib, "Ship_Pirate_Barque", Side::Enemy).1));
+}
+
+/// #719: the repair decision is per owner player, not per side. With a second human on the enemy team and a computer ally on the human's
+/// team, the second human's hurt ship stays and the allied computer's sails for a dock.
+#[test]
+#[ignore = "needs imported assets"]
+fn repair_docking_is_for_computer_players_whatever_their_team() {
+    use crate::commands::{Player, PlayerId, Players};
+    let (mut app, lib) = app();
+    app.add_systems(Update, ai_repair_dock.before(handle_messages));
+    let docks = load_docks();
+    let dock = app.world_mut().spawn((Transform::from_xyz(-300.0, 0.0, 0.0), dockable_for(&docks, "Base_Safetytown").unwrap())).id();
+    let player = |owner: &str, side, human| Player { owner: owner.into(), side, human };
+    let list = [(PlayerId(0), player("Hero", Side::Player, true)), (PlayerId(1), player("Rival", Side::Enemy, true)), (PlayerId(2), player("Ally", Side::Player, false))];
+    app.insert_resource(Players { list: list.into(), local: PlayerId(0) });
+    let hurt = |app: &mut App, owner: &str, side: Side| {
+        let (s, mut h) = ship(&lib, "Ship_Pirate_Barque", side);
+        h.sections[0] *= 0.5;
+        h.sections[1] *= 0.5;
+        app.world_mut().spawn((Transform::default(), s, h, crate::collision::Drift::default(), crate::ship::FleetMember(owner.into(), 1))).id()
+    };
+    let (rival, ally) = (hurt(&mut app, "Rival", Side::Enemy), hurt(&mut app, "Ally", Side::Player));
+    tick(&mut app, 0.1);
+    tick(&mut app, 0.1);
+    assert!(app.world().get::<Docker>(rival).is_none(), "a human player's ship never docks on its own, on any team");
+    assert_eq!(app.world().get::<Docker>(ally).map(|d| d.dockee), Some(dock), "a computer player's does, on the human's team too");
 }
 
 /// In a campaign a Persistent captain keeps to its script (mission 10's damaged convoy left its route for repairs), and a dock out of
@@ -251,7 +278,7 @@ fn player_docks_repairs_and_leaves_its_slot_free() {
     hurt.sections[0] = 0.0;
     let dockee = app.world_mut().spawn((Transform::from_xyz(100.0, 0.0, 0.0), Dockable::new(vec![point(-20.0)], true))).id();
     let me = app.world_mut().spawn((Transform::from_xyz(60.0, 0.0, 90.0), s, hurt, PlayerShip)).id();
-    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: None, dockee });
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: me, dockee });
     tick(&mut app, 0.1);
     tick(&mut app, 0.1);
     let d = app.world().get::<Docker>(me).unwrap();
@@ -311,11 +338,11 @@ fn closer_ship_takes_over_a_point_and_ai_ship_returns_home() {
     let (b, hb) = ship(&lib, "Ship_Navy_Cutter", Side::Player);
     let far = app.world_mut().spawn((Transform::from_xyz(10.0, 0.0, 300.0), a, ha)).id();
     let near = app.world_mut().spawn((Transform::from_xyz(10.0, 0.0, 120.0), b, hb)).id();
-    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: Some(far), dockee });
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: far, dockee });
     tick(&mut app, 0.1);
     tick(&mut app, 0.1);
     assert_eq!(app.world().get::<Docker>(far).unwrap().point, Some(0));
-    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: Some(near), dockee });
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: near, dockee });
     tick(&mut app, 0.1);
     tick(&mut app, 0.1);
     tick(&mut app, 0.1);
@@ -347,7 +374,7 @@ fn disabled_dockee_refuses_and_exported_points_load() {
     let (s, h) = ship(&lib, "Ship_Navy_Cutter", Side::Player);
     let dockee = app.world_mut().spawn((Transform::default(), Dockable::new(vec![point(0.0)], false))).id();
     let me = app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, 30.0), s, h, PlayerShip)).id();
-    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: None, dockee });
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: me, dockee });
     tick(&mut app, 0.1);
     assert!(app.world().get::<Docker>(me).is_none());
     let docks = load_docks();
@@ -521,7 +548,7 @@ fn a_base_dockee_counts_as_docked_for_the_rules_like_a_ship() {
         let dockee = dockee.id();
         let (s, h) = ship(&lib, "Ship_Navy_Cutter", Side::Player);
         let me = app.world_mut().spawn((Transform::from_xyz(60.0, 0.0, 90.0), s, h)).id();
-        app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: Some(me), dockee });
+        app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: me, dockee });
         tick(&mut app, 0.1);
         tick(&mut app, 0.1);
         app.world_mut().get_mut::<Transform>(me).unwrap().translation = Vec3::new(80.0, 0.0, 2.0);
@@ -545,4 +572,42 @@ fn a_base_loses_its_docks_with_the_section_under_a_dock_point() {
     dk.lost = true;
     dk.enabled = true; // 'Set Group/Unit Dockable' TRUE does not reopen lost docks
     assert!(!dk.open());
+}
+
+/// Retail (#698, Border Dispute): a Frigate waiting for a taken point cuts its throttle 80 from the node at 8.1 u/s, coasts on with throttle
+/// 0 (8.1 -> 6.8 after 1 s -> 4.5 after 3 s -> 2.3 after 6 s -> 1.2 after 9 s), stops dead just under 1 u/s and rests 46.3 from the node.
+/// The coast is the hull's own drag (thrust / mass / top speed) and the stop below 1 u/s; nothing holds it short.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_waiting_frigate_cuts_at_eighty_and_coasts_to_rest_as_in_retail() {
+    fn sail(time: Res<Time>, lib: Res<Library>, mut ships: Query<(&mut Ship, &mut Transform, &Health)>) {
+        for (mut ship, mut tf, health) in &mut ships {
+            let class = &lib.classes[ship.class];
+            crate::ship::step(&mut ship, &mut tf, class, health, time.delta_secs());
+        }
+    }
+    let (mut app, lib) = app();
+    app.add_systems(Update, sail.after(routine));
+    // The point is held for the whole run by a ship nearer to it than the waiter (retail: a FastFrigate docked there).
+    let holder = app.world_mut().spawn(Transform::from_xyz(0.0, 0.0, -5.0)).id();
+    let mut dock = Dockable::new(vec![point(0.0)], true);
+    dock.taken[0] = Some(holder);
+    let dockee = app.world_mut().spawn((Transform::default(), dock)).id();
+    let (w, hw) = ship(&lib, "Ship_Navy_Frigate", Side::Player);
+    let waiter = app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, 79.9), Ship { speed: 8.1, ..w }, hw)).id();
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: waiter, dockee });
+    let mut speeds = vec![];
+    for i in 0..(30.0 / crate::TICK_SECS) as usize {
+        tick(&mut app, crate::TICK_SECS);
+        if i % (1.0 / crate::TICK_SECS).round() as usize == 0 {
+            speeds.push(app.world().get::<Ship>(waiter).unwrap().speed);
+        }
+    }
+    let d = app.world().get::<Docker>(waiter).unwrap();
+    assert_eq!((d.phase, d.point), (Phase::Wait, None), "still waiting for the taken point");
+    let rest = app.world().get::<Transform>(waiter).unwrap().translation.distance(Vec3::ZERO);
+    let speed = |s: usize| speeds[s];
+    assert!((speed(1) - 6.8).abs() < 0.3 && (speed(3) - 4.5).abs() < 0.3 && (speed(6) - 2.3).abs() < 0.3 && (speed(9) - 1.2).abs() < 0.3, "{speeds:?}");
+    assert_eq!(speed(12), 0.0, "stopped dead below 1 u/s: {speeds:?}");
+    assert!((rest - 46.3).abs() < 2.0, "rests {rest:.1} from the node (retail 46.3)");
 }

@@ -36,6 +36,20 @@ mod end_line_tests {
         // Border Dispute's no-human-ships rule: allies won (summary VICTORY!) but the rule's message is "Game Lost" for everyone.
         assert_eq!(end_line_id(Outcome::Victory, Some("IDGS_TPINGAMEMESSAGE_GAME_LOST")).as_deref(), Some("IDGS_TPINGAMEMESSAGE_GAME_LOST"));
     }
+
+    /// The next battle does not inherit the last one's end line or message (a won battle's "Game Won!  Exiting..." showed over the next).
+    #[test]
+    fn a_new_battle_starts_without_the_last_battles_end_line_or_message() {
+        let mut world = World::new();
+        world.insert_resource(Outcome::Victory);
+        world.insert_resource(EndLine(end_line_id(Outcome::Victory, None)));
+        world.insert_resource(EndMessage(Some("IDGS_TPINGAMEMESSAGE_GAME_WON".into())));
+        start_undecided(&mut world.commands());
+        world.flush();
+        assert_eq!(*world.resource::<Outcome>(), Outcome::Playing);
+        assert_eq!(world.resource::<EndLine>().0, None);
+        assert_eq!(world.resource::<EndMessage>().0, None);
+    }
 }
 
 mod rotation_tests {
@@ -136,7 +150,7 @@ mod rotation_tests {
             .init_resource::<collision::Shapes>()
             .init_resource::<data::AsteroidDefs>()
             .init_resource::<ship::Fleets>()
-            .init_resource::<Target>()
+            .init_resource::<crate::combat::ArmedBank>()
             .insert_resource(Orbit { yaw: 0.0, pitch: 0.0, dist: 60.0, focus: None })
             .insert_resource(Config { player: "Ship_Navy_Tender".into(), enemies: vec!["Ship_Navy_Cutter".into()], map: Some("red_rover".into()), speed: 1.0, ..default() });
         app.world_mut()
@@ -169,7 +183,7 @@ mod rotation_tests {
             .init_resource::<collision::Shapes>()
             .init_resource::<data::AsteroidDefs>()
             .init_resource::<ship::Fleets>()
-            .init_resource::<Target>()
+            .init_resource::<crate::combat::ArmedBank>()
             .insert_resource(Orbit { yaw: 0.0, pitch: 0.0, dist: 60.0, focus: None })
             .insert_resource(Config {
                 player: "Ship_Navy_Cutter".into(),

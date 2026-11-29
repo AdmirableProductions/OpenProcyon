@@ -39,7 +39,102 @@ def code_without_tests(path: Path) -> str:
     return code
 
 
+# Simulation modules (#369 phase 2): what they decide is the same on every machine of a lock-step match, so they never read the
+# local player's view state: the view's ship marker (`PlayerShip`), the local fleet and selection (`Fleets.local`/`selected`) or the
+# old global target (`combat::Target`), or the alliance table seen from the local player's side (`alliance::Viewer`, phase 3 A).
+# A human's ship is `commands::Commander`, a human player is `commands::Players`.
+SIMULATION = (
+    "ship.rs", "ship/", "combat/", "collision.rs", "collision/", "docking.rs", "boarding.rs", "boarding/",
+    "scenario/outcome.rs", "rules/", "cloak.rs", "dragons.rs", "lifeboats.rs", "blackhole.rs", "nebula.rs", "victory.rs",
+    "environment.rs", "crew_arms.rs", "crew_arms/", "alliance.rs", "commands.rs",
+)  # fmt: skip
+VIEW_STATE = re.compile(
+    r"\bPlayerShip\b|\bcombat::Target\b|\bfleets\b[^;\n]{0,40}?\.(?:local|selected)\b|\bViewer\b"
+)
+# The functions in those modules that may: the local player's input, the view's own systems, dev and smoke hooks acting as the
+# local player, the marker's own bookkeeping, and the no-table fallbacks of unit-test worlds. (file, function): why.
+VIEW_STATE_OK = {
+    ("alliance.rs", "update"): "the alliance roster panel's rows (view)",
+    ("boarding.rs", "dev_board"): "dev hook --script board",
+    (
+        "boarding.rs",
+        "status",
+    ): "the boarding menu's state for the local player's ship (view)",
+    (
+        "boarding/fight.rs",
+        "handle_messages",
+    ): "the local ship's crew line (cosmetic generator)",
+    ("boarding/fight.rs", "fights"): "the local ship's crew lines (cosmetic generator)",
+    (
+        "boarding/grapple.rs",
+        "hook_flight",
+    ): "the local ship's 'grappled' line (cosmetic generator)",
+    ("boarding/grapple.rs", "cancel_grapple_order"): "the local player's Backspace",
+    ("cloak.rs", "cloak_smoke"): "smoke hook",
+    ("cloak.rs", "fade"): "the hull's fade for the local player's side (view)",
+    (
+        "combat/gunnery.rs",
+        "fire",
+    ): "the shell's friendly/enemy look (presentation only)",
+    (
+        "combat/gunnery.rs",
+        "base_fire",
+    ): "the shell's friendly/enemy look (presentation only)",
+    ("docking.rs", "markers"): "the dock points' marker effect (view)",
+    ("docking.rs", "Dockees"): "click picking of the local player's dock (input)",
+    ("docking.rs", "hostile_base"): "click picking of the local player's dock (input)",
+    ("docking.rs", "viewer"): "click picking of the local player's dock (input)",
+    ("combat/asteroid.rs", "asteroid_demo"): "dev hook",
+    ("combat/mod.rs", "draw"): "the view's target marker",
+    ("commands.rs", "commander_set"): "the marker follows the local Commander",
+    ("commands.rs", "commander_removed"): "the marker follows the local Commander",
+    ("crew_arms.rs", "screen"): "the campaign crew screen (view)",
+    ("docking.rs", "cancel_input"): "the local player's Backspace",
+    ("environment.rs", "sensor_smoke"): "smoke hook",
+    (
+        "rules/systems/dev_console.rs",
+        "run",
+    ): "the developer console acts as the local player",
+    ("ship.rs", "is_human_ship"): "the fallback of a world without a players table",
+    ("ship.rs", "promote"): "only the local player's selection follows a P",
+    ("ship.rs", "reconcile_fleets"): "the local selection stays on a live ship",
+}
+
+
+def view_state_reads(path: Path):
+    """(function, text) of each view-state read in `path` outside tests, `use` lines and the marker's own definition."""
+    code = code_without_tests(path)
+    code = re.sub(r"^\s*use [^;]*;", "", code, flags=re.MULTILINE)
+    code = re.sub(r"pub struct PlayerShip;", "", code)
+    code = re.sub(r"pub struct Viewer\b|\bimpl\b[^{\n]*\bViewer\b", "", code)
+    for m in VIEW_STATE.finditer(code):
+        fns = re.findall(r"\b(?:fn|struct) (\w+)", code[: m.start()])
+        yield (fns[-1] if fns else "-"), m[0]
+
+
 class Layers(unittest.TestCase):
+    def test_simulation_does_not_read_the_local_players_view_state(self):
+        for path in sorted(SRC.rglob("*.rs")):
+            rel = path.relative_to(SRC).as_posix()
+            if rel.endswith("tests.rs") or not any(
+                rel == s or (s.endswith("/") and rel.startswith(s)) for s in SIMULATION
+            ):
+                continue
+            for fn, text in view_state_reads(path):
+                self.assertIn(
+                    (rel, fn),
+                    VIEW_STATE_OK,
+                    f"{rel} `{fn}` reads {text!r}: simulation keys on commands::Commander / Players, not the local view",
+                )
+
+    def test_the_view_state_guard_finds_a_read(self):
+        code = "fn decide(q: Query<&Ship, With<PlayerShip>>) {}\nfn other(fleets: Res<Fleets>) { let o = fleets.local.clone(); }"
+        found = [
+            re.findall(r"\bfn (\w+)", code[: m.start()])[-1]
+            for m in VIEW_STATE.finditer(code)
+        ]
+        self.assertEqual(found, ["decide", "other"])
+
     def test_shared_code_does_not_build_widgets(self):
         for path in SRC.rglob("*.rs"):
             rel = path.relative_to(SRC)

@@ -197,7 +197,7 @@ skill can read N/A). Dragging one onto a post spends its cost (a 9-point captain
 - Open map: see the measured section; computer fleets are auto-built (issue #80).
 - Arms: the fleet screen's Arms button opens the same shared weapon editor as campaign . Each fleet entry has its own bank fittings, including duplicate hulls; launch/restart carries these into turret models, firing and HUD state. Dropping/truncating a fleet or changing race removes the corresponding fittings. Campaign funds are untouched. Historical fleets remain fixed.
 - Mount compatibility: exported gun `Mount Type` (whitespace-normalised) and `Exclusion Race` drive both editors; selectable same-size mounts permit cross-family weapons. `Non-Selectable` mounts and point defence are protected. Inferring a bank's type from its original guns is still provisional; mods missing metadata retain the older family fallback.
-- Not done / PROVISIONAL: Auto Assign's rule; crew/load/save; the 3D ship preview; ready/chat/network;
+- Not done / PROVISIONAL: Auto Assign's rule; crew/load/save; the 3D ship preview; ready/chat/network (network lobbies: `multiplayer-lobby.md`);
   Race Lock on historical maps (we never change a historical fleet type); name filter that hides story/NIS/tutorial hulls (the original lists
   all ship types of the race); computer fleet choice; the lobby cell layout and states; hostile players do not fight each other (battle sides are only ours/enemy).
 
@@ -264,6 +264,14 @@ Wins, Remaining Team Wins); with no team named, the surviving players if they ar
 nobody when the survivors are enemies (a draw is a loss for all). The battlefield line is the rule's own message for the human's
 side when it sets one, else "Game Won!  Exiting..." for a winner and "Game Lost!  Exiting..." for everyone else. Ten seconds after
 the end the Game Summary opens; nothing pauses the battle in between. No victory points are scored at the end of a skirmish.
+- **With several humans** (#720, static reading 2026-11-28): "no human-controlled player has a ship" needs every human player
+  without ships; a human with no ships stays in the match until a rule ends it. Ties: Skirmish Game Complete with no survivor gives an
+  empty winners list (everybody loses); Team Game Complete is false with zero teams left. Each machine decides the line for its own
+  local player from the one winners list; a victory or defeat crew line is spoken only in a networked match. Remake: `victory.rs`
+  decides the winners (`Decision`), the same on every machine, and `scenario/outcome.rs` shows the result for `Players.local`'s side.
+  PROVISIONAL in the remake: "allied" for the winners also counts two sides on one map team (lobby teams start allied, so this
+  differs only for a team whose members broke their alliance). Not built: the networked-only crew line, what a player with no ships
+  sees, the end music.
 - **Historical maps** use their own goals: Ambush (reach the volume with the Mercy / capture it / destroy the three pirate groups),
   Convoy Raid (a team reaches 350 / 400 points, or the pirates have no ships), Locusts (the command fleet reaches the safety volume,
   or the privateers capture it, or lose all ships), Bayles Stand (destroy the Procyon group, or the Procyons wreck/capture the base).

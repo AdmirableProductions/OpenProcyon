@@ -1,5 +1,6 @@
 //! Mission environment: retail nebula mesh/point sets and space-whale placements, paths and calls.
 //! PROVISIONAL: whale bind-pose swimming, nebula energy rates and sensor occlusion; retail skeletal/mesh-shifting animation is not decoded.
+use bevy::math::ops;
 use bevy::prelude::*;
 use serde_json::Value;
 
@@ -450,7 +451,7 @@ impl SpaceAnimal {
         self.velocity = (tf.translation - before) / dt.max(0.0001);
         if self.velocity.length_squared() > 0.001 {
             let heading = crate::geom::heading_of(self.velocity);
-            tf.rotation = tf.rotation.slerp(Quat::from_rotation_y(heading), 1.0 - (-2.0 * dt).exp());
+            tf.rotation = tf.rotation.slerp(Quat::from_rotation_y(heading), 1.0 - ops::exp(-2.0 * dt));
         }
     }
 }
@@ -508,7 +509,7 @@ pub fn plugin(app: &mut App) {
                 .run_if(in_state(crate::menu::Screen::Battle)),
         )
         .add_systems(FixedUpdate, refresh_sensors.in_set(crate::BattleSet::Sense).run_if(in_state(crate::menu::Screen::Battle)))
-        .add_systems(FixedUpdate, update.in_set(crate::BattleSet::Forces).run_if(in_state(crate::menu::Screen::Battle)))
+        .add_systems(FixedUpdate, update.in_set(crate::battle::Step::Move).before(crate::combat::asteroid_motion).run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(Update, (current_fx, flow_currents, mark_unseen_ship_effects).run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(Update, (play_clips, clip_rates).chain());
 }

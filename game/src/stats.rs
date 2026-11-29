@@ -52,7 +52,7 @@ impl GameStats {
 pub fn plugin(app: &mut App) {
     app.init_resource::<GameStats>()
         .add_systems(OnEnter(crate::menu::Screen::Battle), reset)
-        .add_systems(FixedUpdate, collect.in_set(crate::BattleSet::Cleanup).run_if(in_state(crate::menu::Screen::Battle)));
+        .add_systems(FixedUpdate, collect.in_set(crate::battle::Step::Stats).run_if(in_state(crate::menu::Screen::Battle)));
 }
 
 fn reset(mut commands: Commands) {
@@ -68,9 +68,9 @@ pub(crate) fn collect(
     lib: Res<crate::combat::Library>,
     mut hits: MessageReader<Hit>,
     ships: Query<(Entity, &Ship, &Health, Option<&crate::campaign::MissionShip>, Has<crate::blackhole::Swallowed>), Without<crate::lifeboats::Lifeboat>>,
-    table: crate::alliance::Hostility,
+    table: crate::alliance::Viewer,
 ) {
-    let owners: HashMap<Entity, String> = ships.iter().map(|(e, s, _, m, _)| (e, owner(table.with_human(s.side), m))).collect();
+    let owners: HashMap<Entity, String> = ships.iter().map(|(e, s, _, m, _)| (e, owner(table.friendly(s.side), m))).collect();
     for h in hits.read() {
         if let (Some(by), Some(entry)) = (owners.get(&h.shooter).cloned(), stats.hulls.get_mut(&h.victim)) {
             entry.3 = Some(by);

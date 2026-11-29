@@ -1247,4 +1247,3 @@ fn the_enhanced_look_restyles_silvers_emblem_sail_with_the_rest() {
     assert!(s.matches(&name("js pirate orange.tga")) && s.matches(&name("js sails orange.tga")));
     assert!(!s.matches(&name("piratehull1.tga")) && !s.matches(&name("pirate doorway.tga")), "the rest of a pirate ship stays as it is");
 }
-

@@ -573,12 +573,26 @@ fn breakup(
 
 /// The break-up clock runs on the tick (the death drive reads it, `Sinking::drive_health`), and so does the end of the break-up:
 /// the hull's presentation goes and the ship is queued for removal at the start of the next tick. `breakup` only draws from it.
-fn sink_clock(mut commands: Commands, lib: Res<Library>, time: Res<Time>, children: Query<&Children>, mut ships: Query<(Entity, &Ship, &mut Sinking, &mut Visibility)>) {
+fn sink_clock(
+    mut commands: Commands,
+    lib: Res<Library>,
+    time: Res<Time>,
+    children: Query<&Children>,
+    mut ships: Query<(Entity, &Ship, &mut Sinking, &mut Visibility)>,
+    // Not retail: a wreck being drawn into a hole stays until it vanishes, then goes at once.
+    infall: Query<&crate::blackhole::WreckInfall>,
+) {
     for (e, ship, mut sinking, mut vis) in &mut ships {
         sinking.elapsed += time.delta_secs();
-        let clip = breakup_clip(&lib, &lib.classes[ship.class]);
-        if sinking.elapsed - CLIP_DELAY < clip.map_or(BREAKUP_FALLBACK, |c| c.duration) {
+        let falling = infall.get(e).ok();
+        if falling.is_some_and(|w| !w.vanished) {
             continue;
+        }
+        if falling.is_none() {
+            let clip = breakup_clip(&lib, &lib.classes[ship.class]);
+            if sinking.elapsed - CLIP_DELAY < clip.map_or(BREAKUP_FALLBACK, |c| c.duration) {
+                continue;
+            }
         }
         *vis = Visibility::Hidden;
         // Its entire presentation goes too (including looping smoke).

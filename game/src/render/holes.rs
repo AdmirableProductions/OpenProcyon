@@ -11,7 +11,7 @@
 //! The bending of the sky (`lensing`) and the hole's round shadow are drawn by the sky dome (`sky.rs` reads the holes), so they
 //! bend the clouds and stars too and always stay behind the ships; with no dome there is no bending.
 //!
-//! Only reads `blackhole::BlackHole`, `blackhole::Pull` and `blackhole::Swallowed`; nothing here changes what the hole does.
+//! Only reads `blackhole::BlackHole`, `blackhole::Pull`, `blackhole::Swallowed` and `blackhole::WreckGulp`; nothing here changes what the hole does.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::math::ops;
@@ -24,7 +24,7 @@ use serde_json::Value;
 
 use super::volnoise::NoiseVolume;
 use super::{Look, num, rgb};
-use crate::blackhole::{BlackHole, Pull, Swallowed};
+use crate::blackhole::{BlackHole, ConsumeWrecks, Pull, Swallowed, WreckGulp};
 
 pub const SHADER: &str = "shaders/blackhole.wesl";
 
@@ -62,6 +62,8 @@ pub struct BlackHoles {
     pub rim: Vec3,
     /// The hole as a ray-marched volume instead of a flat disc: (thickness of the gas at the rim as a share of the radius, ray steps).
     pub volume: Option<(f32, f32)>,
+    /// Not retail: draw destroyed hulls inside the pull radius into the hole. Off unless set (`consume_wrecks`).
+    pub consume_wrecks: Option<ConsumeWrecks>,
 }
 
 /// How far down (0..1 of the depth) the whirlpool's funnel is at `share` of the pull radius: a gravity well, nearly flat at the
@@ -150,7 +152,26 @@ pub fn parse(v: &Value) -> Option<BlackHoles> {
             throat: num(&v["funnel"]["throat"], 0.06).clamp(0.01, 0.5),
             rim: rgb(&v["funnel"]["rim"]).unwrap_or(Vec3::new(0.3, 0.18, 0.65)).max(Vec3::ZERO),
             volume: v["volume"].is_object().then(|| (num(&v["volume"]["thickness"], 0.14).clamp(0.02, 0.5), num(&v["volume"]["steps"], 32.0).clamp(8.0, 96.0))),
+            consume_wrecks: parse_consume(&v["consume_wrecks"]),
         }
+    })
+}
+
+/// Not retail: `consume_wrecks` is off when absent or false; `true` uses the defaults; an object overrides any of them.
+fn parse_consume(v: &Value) -> Option<ConsumeWrecks> {
+    if v.as_bool() == Some(false) || v.is_null() {
+        return None;
+    }
+    if !v.is_object() && v.as_bool() != Some(true) {
+        return None;
+    }
+    Some(ConsumeWrecks {
+        accel: num(&v["accel"], ConsumeWrecks::ACCEL).clamp(0.0, 4.0),
+        accel_core: num(&v["accel_core"], ConsumeWrecks::ACCEL_CORE).clamp(0.0, 8.0),
+        swirl: num(&v["swirl"], ConsumeWrecks::SWIRL).clamp(0.0, 4.0),
+        stretch: num(&v["stretch"], ConsumeWrecks::STRETCH).clamp(1.0, 12.0),
+        thin: num(&v["thin"], ConsumeWrecks::THIN).clamp(0.0, 1.0),
+        vanish: num(&v["vanish"], ConsumeWrecks::VANISH).clamp(0.0, 0.25),
     })
 }
 
@@ -433,8 +454,8 @@ fn update_discs(
     }
 }
 
-/// A ship the hole swallows inside its radius flashes the ring and the disc.
-fn flash_on_swallow(new: Query<&GlobalTransform, Added<Swallowed>>, holes: Query<(&Pull, &GlobalTransform)>, mut discs: Query<(&ChildOf, &mut HoleDisc)>) {
+/// A ship the hole swallows, or a wreck that vanishes into it, flashes the ring and the disc.
+fn flash_on_swallow(new: Query<&GlobalTransform, Or<(Added<Swallowed>, Added<WreckGulp>)>>, holes: Query<(&Pull, &GlobalTransform)>, mut discs: Query<(&ChildOf, &mut HoleDisc)>) {
     for ship in &new {
         for (parent, mut disc) in &mut discs {
             let Ok((pull, at)) = holes.get(parent.parent()) else { continue };

@@ -378,5 +378,8 @@ pub fn update(
     }
 }
 
+mod consume;
+pub use consume::{ConsumeWrecks, WreckGulp, WreckInfall, consume_wrecks};
+
 #[cfg(test)]
 mod tests;

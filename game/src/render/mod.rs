@@ -308,8 +308,22 @@ fn profile_json(root: &std::path::Path, base: &std::path::Path) -> Option<serde_
 }
 
 /// Not retail: keep combat-visible look extras in step with the profile and the F1 compare master.
-fn sync_look_extras(look: Res<Look>, compare: Option<Res<compare::Compare>>, mut extras: ResMut<crate::look_flags::LookExtras>) {
-    let next = crate::look_flags::LookExtras { mast_nets: look.net_by_mast, master: compare.map(|c| c.master_on()).unwrap_or(true) };
+fn sync_look_extras(
+    look: Res<Look>,
+    compare: Option<Res<compare::Compare>>,
+    mut extras: ResMut<crate::look_flags::LookExtras>,
+    mut consume: ResMut<crate::blackhole::ConsumeWrecks>,
+) {
+    let consume_wrecks = look.black_holes.as_ref().and_then(|b| b.consume_wrecks);
+    if let Some(settings) = consume_wrecks {
+        *consume = settings;
+    }
+    let next = crate::look_flags::LookExtras {
+        mast_nets: look.net_by_mast,
+        consume_wrecks: consume_wrecks.is_some(),
+        black_holes: compare::shown(compare.as_deref(), "black_holes"),
+        master: compare.as_deref().map(|c| c.master_on()).unwrap_or(true),
+    };
     if *extras != next {
         *extras = next;
     }
@@ -341,7 +355,13 @@ pub fn plugin(app: &mut App) {
         app.add_systems(Startup, volnoise::bake);
     }
     app.insert_resource(look.flags)
-        .insert_resource(crate::look_flags::LookExtras { mast_nets: look.net_by_mast, master: true })
+        .insert_resource(crate::look_flags::LookExtras {
+            mast_nets: look.net_by_mast,
+            consume_wrecks: look.black_holes.as_ref().and_then(|b| b.consume_wrecks).is_some(),
+            black_holes: true,
+            master: true,
+        })
+        .insert_resource(look.black_holes.as_ref().and_then(|b| b.consume_wrecks).unwrap_or_default())
         .insert_resource(look)
         .add_systems(Update, (sync_look_extras, camera, anti_alias.after(camera), (sun, sky_light).after(crate::scenario::apply_lighting)));
     // Not retail: no `compare` object, and none of these systems exist.

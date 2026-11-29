@@ -9,6 +9,14 @@ fn absent_without_the_key_and_the_horizon_is_the_kill_core_by_default() {
     let pull = Pull::for_terrain("Terrain_BlackHole_Med").unwrap();
     assert_eq!(b.horizon, pull.core() / pull.radius, "the black area is the kill zone");
     assert!(!b.replace && parse(&json!({"replace": true})).unwrap().replace);
+    assert!(b.consume_wrecks.is_none());
+    let on = parse(&json!({"consume_wrecks": true})).unwrap().consume_wrecks.unwrap();
+    assert_eq!(on, crate::blackhole::ConsumeWrecks::defaults());
+    let custom = parse(&json!({"consume_wrecks": {"stretch": 6, "accel": 99, "vanish": 1}})).unwrap().consume_wrecks.unwrap();
+    assert_eq!(custom.stretch, 6.0);
+    assert_eq!(custom.accel, 4.0);
+    assert_eq!(custom.vanish, 0.25);
+    assert!(parse(&json!({"consume_wrecks": false})).unwrap().consume_wrecks.is_none());
     assert!(b.disc.inner > b.horizon && b.disc.outer > b.disc.inner && b.disc.outer <= 1.0);
 }
 
@@ -88,6 +96,19 @@ fn a_swallowed_ship_inside_the_radius_flashes_the_disc() {
     app.update();
     app.world_mut().spawn((GlobalTransform::from_xyz(pull.radius * 0.5, 0.0, 0.0), Swallowed));
     app.world_mut().spawn((GlobalTransform::from_xyz(pull.radius * 3.0, 0.0, 0.0), Swallowed));
+    app.update();
+    let flash = app.world_mut().query::<(&ChildOf, &HoleDisc)>().iter(app.world()).find(|(p, _)| p.parent() == hole).map(|(_, d)| d.flash).unwrap();
+    assert!(flash > 0.9, "{flash}");
+}
+
+#[test]
+fn a_consumed_wreck_inside_the_radius_flashes_the_disc() {
+    let mut app = app();
+    app.add_systems(Update, (update_discs, flash_on_swallow).chain().after(spawn_discs));
+    let pull = Pull::for_terrain("Terrain_BlackHole_Small").unwrap();
+    let hole = app.world_mut().spawn((Transform::default(), GlobalTransform::default(), pull, BlackHole::default())).id();
+    app.update();
+    app.world_mut().spawn((GlobalTransform::from_xyz(pull.radius * 0.5, 0.0, 0.0), crate::blackhole::WreckGulp));
     app.update();
     let flash = app.world_mut().query::<(&ChildOf, &HoleDisc)>().iter(app.world()).find(|(p, _)| p.parent() == hole).map(|(_, d)| d.flash).unwrap();
     assert!(flash > 0.9, "{flash}");

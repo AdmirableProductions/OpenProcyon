@@ -780,7 +780,7 @@ fn attr_diffs(b: &Billow, uv: &[[f32; 2]], i: usize, j: usize) -> String {
 /// Measure (and require closed) seams on a real Navy Man-O-War under Enhanced and Remaster fold numbers.
 #[test]
 fn navy_manowar_coincident_seams_stay_closed_under_enhanced_and_remaster() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/ships/Ship_Navy_ManOWar/model.glb");
+    let path = crate::assets_dir().join("ships/Ship_Navy_ManOWar/model.glb");
     assert!(path.is_file(), "imported Man-O-War missing at {}", path.display());
     let bytes = std::fs::read(&path).unwrap();
     let enhanced = parse(&serde_json::json!({
@@ -1200,7 +1200,7 @@ fn a_smooth_two_sided_square_sail_bellies_one_way_without_a_crease() {
 /// The real Navy Man-O-War under Enhanced's smooth cloth: no seam opens, and neighbouring faces bend little at every fold.
 #[test]
 fn navy_manowar_smooth_cloth_stays_one_sheet_and_bends_gently() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/ships/Ship_Navy_ManOWar/model.glb");
+    let path = crate::assets_dir().join("ships/Ship_Navy_ManOWar/model.glb");
     assert!(path.is_file(), "imported Man-O-War missing at {}", path.display());
     let bytes = std::fs::read(&path).unwrap();
     let s = smooth_look();

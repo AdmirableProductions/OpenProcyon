@@ -20,6 +20,13 @@ class WaypointArtTests(unittest.TestCase):
         self.assertTrue(120 <= out[5, 5, 3] <= 135, out[5, 5])
         self.assertTrue(out[5, 5, 1] > 150 and out[5, 5, 0] < 10, out[5, 5])
 
+    def test_an_image_without_a_near_white_background_is_left_alone(self):
+        # HUD_Waypoint_OutofBounds_Red is a flat red square: no white to remove, so it stays solid red
+        a = np.zeros((8, 8, 3), np.uint8)
+        a[...] = (220, 16, 16)
+        out = np.array(unmix(Image.fromarray(a, "RGB")))
+        self.assertTrue((out == (220, 16, 16, 255)).all(), out[0, 0])
+
 
 if __name__ == "__main__":
     unittest.main()

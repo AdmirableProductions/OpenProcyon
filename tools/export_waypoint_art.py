@@ -10,16 +10,23 @@ from PIL import Image
 from tools import cli
 from tools.gamefs import ci_files
 
+# below this background level an image is not art drawn on white (PROVISIONAL: the stars sit at about 251, the red square at 16)
+MIN_WHITE = 200
+
 
 def unmix(im):
     """Art drawn on white -> the art on transparent. The white is the image's most common lightest-channel level, not 255: the DXT1
     stars store their white as about 251, which kept the whole square at alpha 4 in a strong tint, a dark rectangle once blended
-    over a dark scene (#705). That level and anything lighter become transparent; darker pixels are un-mixed from it."""
+    over a dark scene (#705). That level and anything lighter become transparent; darker pixels are un-mixed from it. An image
+    with no near-white background (most common level under `MIN_WHITE`, e.g. the flat red HUD_Waypoint_OutofBounds_Red square)
+    is not art on white and is left as it is."""
     a = np.array(im.convert("RGBA")).astype(np.float32)
     lo = a[..., :3].min(axis=2)
     levels, counts = np.unique(lo, return_counts=True)
     # the background covers most of the image
-    white = max(float(levels[counts.argmax()]), 1.0)
+    white = float(levels[counts.argmax()])
+    if white < MIN_WHITE:
+        return im.convert("RGBA")
     k = np.clip((white - lo) / white, 0.0, 1.0)
     safe = np.maximum(k, 1.0 / 255.0)[..., None]
     a[..., :3] = np.clip((a[..., :3] - (1.0 - safe) * white) / safe, 0, 255)

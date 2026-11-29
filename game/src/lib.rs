@@ -36,6 +36,7 @@ pub mod lifeboats;
 pub mod line_of_fire;
 pub mod loading;
 pub mod logging;
+pub mod look_flags;
 pub mod menu;
 pub mod modding;
 pub mod names;

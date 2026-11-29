@@ -2381,6 +2381,7 @@
     },
     "motes": null
   },
+  "nets": { "mast": true },
   "compare": {
     "master": "F1",
     "groups": [

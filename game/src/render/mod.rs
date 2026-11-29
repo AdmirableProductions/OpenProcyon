@@ -154,6 +154,8 @@ pub struct Look {
     /// The sun's colour is multiplied by this and its strength by `sun_intensity`.
     pub sun_color: Vec3,
     pub sun_intensity: f32,
+    /// Not retail: drape an energy net over a mast and move it off a destroyed sail (`nets.mast`). Off unless the compare master is also on.
+    pub net_by_mast: bool,
 }
 
 /// A number from the profile, or `d` when absent.
@@ -224,6 +226,7 @@ impl Look {
             contact_shadows: cam["contact_shadows"].as_bool().unwrap_or(false),
             sun_color: rgb(&v["sun"]["color"]).unwrap_or(Vec3::ONE),
             sun_intensity: num(&v["sun"]["intensity"], 1.0),
+            net_by_mast: v["nets"]["mast"].as_bool().unwrap_or(false),
             flags: crate::flag::Cloth {
                 flutter: num(&v["flags"]["flutter"], 0.0),
                 lit: v["flags"]["lit"].as_bool().unwrap_or(false),
@@ -304,6 +307,14 @@ fn profile_json(root: &std::path::Path, base: &std::path::Path) -> Option<serde_
     Some(v)
 }
 
+/// Not retail: keep combat-visible look extras in step with the profile and the F1 compare master.
+fn sync_look_extras(look: Res<Look>, compare: Option<Res<compare::Compare>>, mut extras: ResMut<crate::look_flags::LookExtras>) {
+    let next = crate::look_flags::LookExtras { mast_nets: look.net_by_mast, master: compare.map(|c| c.master_on()).unwrap_or(true) };
+    if *extras != next {
+        *extras = next;
+    }
+}
+
 pub fn plugin(app: &mut App) {
     let root = crate::assets_dir();
     let Some(v) = profile_json(root, &crate::base_assets()) else { return };
@@ -329,7 +340,10 @@ pub fn plugin(app: &mut App) {
     if look.sky.is_some() || look.nebulae.is_some() || look.currents.is_some() || look.black_holes.is_some() {
         app.add_systems(Startup, volnoise::bake);
     }
-    app.insert_resource(look.flags).insert_resource(look).add_systems(Update, (camera, anti_alias.after(camera), (sun, sky_light).after(crate::scenario::apply_lighting)));
+    app.insert_resource(look.flags)
+        .insert_resource(crate::look_flags::LookExtras { mast_nets: look.net_by_mast, master: true })
+        .insert_resource(look)
+        .add_systems(Update, (sync_look_extras, camera, anti_alias.after(camera), (sun, sky_light).after(crate::scenario::apply_lighting)));
     // Not retail: no `compare` object, and none of these systems exist.
     if let Some(c) = compare::parse(&v) {
         app.insert_resource(c).add_systems(Update, compare::keys).add_systems(
@@ -660,6 +674,7 @@ mod tests {
         );
         assert_eq!((look.vignette, look.aberration_pulse, look.contact_shadows, look.sun_color, look.sun_intensity), (0.0, 0.0, false, Vec3::ONE, 1.0));
         assert_eq!(look.flags, crate::flag::Cloth::default());
+        assert!(!look.net_by_mast);
         let look = Look::parse(&serde_json::json!({
             "camera": {"bloom": 0.3, "tonemapping": "agx", "ssao": true},
             "sun": {"shadows": true}, "fx_gain": 2.5, "flags": {"flutter": 1, "lit": true},
@@ -733,5 +748,12 @@ mod tests {
         std::fs::write(root.join(holes::RIBBON_SHADER), "").unwrap();
         assert!(Look::parse(&profile).with_shaders(&root).black_holes.unwrap().replace);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nets_mast_is_off_unless_the_profile_sets_it() {
+        assert!(!Look::parse(&serde_json::json!({})).net_by_mast);
+        assert!(!Look::parse(&serde_json::json!({"nets": {"mast": false}})).net_by_mast);
+        assert!(Look::parse(&serde_json::json!({"nets": {"mast": true}})).net_by_mast);
     }
 }

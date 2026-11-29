@@ -57,6 +57,9 @@ impl Compare {
     pub(super) fn generation(&self) -> u64 {
         self.generation
     }
+    pub(super) fn master_on(&self) -> bool {
+        self.master
+    }
     #[cfg(test)]
     fn keys(&self) -> impl Iterator<Item = KeyCode> + '_ {
         std::iter::once(self.master_key).chain(self.groups.iter().map(|g| g.key))

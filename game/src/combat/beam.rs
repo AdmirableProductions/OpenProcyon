@@ -112,13 +112,14 @@ pub(super) fn burn(
     lib: Res<Library>,
     fxl: Res<FxLib>,
     mut rng: ResMut<SimRng>,
-    (difficulty, table): (super::DamageScale, crate::alliance::Hostility),
+    (difficulty, table, extras): (super::DamageScale, crate::alliance::Hostility, Option<Res<crate::look_flags::LookExtras>>),
     (mut sfx, mut hits, mut scars): (MessageWriter<Sfx>, MessageWriter<Hit>, MessageWriter<crate::decals::Scar>),
     // Not retail: an abandoned hull (`OP Abandon Ship`) stops its beams like a sunk one (`fire` no longer runs their cycle).
     mut shooters: Query<(Entity, &Transform, &Ship, &mut GunStates, Has<crate::lifeboats::Abandoned>)>,
     mut ships: ShipTargets,
 ) {
     let dt = time.delta_secs();
+    let by_mast = extras.is_some_and(|e| e.use_mast_nets());
     for (me, tf, ship, mut states, abandoned) in crate::scenario::in_spawn_order(&spawn_order, shooters.iter_mut(), |x| x.0) {
         let class = &lib.classes[ship.class];
         let sunk = abandoned || ships.get(me).is_ok_and(|s| s.3.destroyed);
@@ -164,7 +165,7 @@ pub(super) fn burn(
             let material = Some(crate::combat::material_key(&lib.classes[victim_ship.class].sections[k].material));
             let scale = difficulty.of(Some((me, ship.side)), Some((se, victim_ship.side)), false);
             let target = ShipTarget { entity: se, transform: stf, class: &lib.classes[victim_ship.class], invuln: mission.map_or(0.0, |m| m.invuln) };
-            hit_ship(&mut commands, &fxl, &mut rng, (&mut sfx, &mut hits, &mut scars), bd, &shell, target, &mut hp, &mut fires, k, at, victim, scale);
+            hit_ship(&mut commands, &fxl, &mut rng, (&mut sfx, &mut hits, &mut scars), bd, &shell, target, &mut hp, &mut fires, k, at, victim, scale, by_mast);
             hit_fx(&mut commands, &fxl, bd, at, shell.vel, Some((se, stf)), Surface { body: Some(se), normal: None, material });
         }
     }

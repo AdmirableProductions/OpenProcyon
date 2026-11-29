@@ -5,7 +5,7 @@
 // the rim, so from the side it is a body, not a plate. It does not turn as one texture: it is sampled turned back by how far its
 // radius has gone round, faster near the core (Keplerian), in two phases blended so it never winds up, as the storms are. The gas is
 // the baked noise looked up along log spirals (two arms, drawn out into fibres), carries thin hot veins, and is hottest at the core:
-// dark crimson at the rim, orange, amber, pale cream. In the middle is a solid black ball the size of the kill core (the march ends
+// dark crimson at the rim, orange, amber, pale cream. In the middle is a solid black ball the size of the visual horizon (shape.x; the march ends
 // on it, so it hides the gas behind it and is seen from every side) with a thin ring of light round its edge.
 import openprocyon::render::frame::frame;
 import bevy_pbr::render::{
@@ -49,7 +49,7 @@ fn spiral(a: f32, k: f32, along: f32, at: vec2<f32>) -> vec4<f32> {
 // the gas at a point turned back by `turn` about the hole's axis: x density, y the hot veins, z how hot
 fn gas(rel: vec3<f32>, rho: f32, half_h: f32, turn: f32, t: f32) -> vec3<f32> {
     let radius = hole.centre.w;
-    let core = hole.shape.y;
+    let core = hole.shape.x;
     let c = cos(turn);
     let s = sin(turn);
     let r = vec2<f32>(c * rel.x - s * rel.z, s * rel.x + c * rel.z);
@@ -80,7 +80,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let eye = view.world_position;
     let c = hole.centre.xyz;
     let radius = hole.centre.w;
-    let core = hole.shape.y;
+    let core = max(hole.shape.x, 1e-3);
     let half_h = hole.funnel.x;
     let flash = hole.params.x;
     let bright = hole.disc.w;
@@ -97,7 +97,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let t0 = max(max(max(tmin.x, tmin.y), tmin.z), 0.0);
     var t1 = min(min(tmax.x, tmax.y), tmax.z);
 
-    // the solid ball: the ray ends on it
+    // the solid ball (the drawn horizon): the ray ends on it
     let rs = core * 0.97;
     let bb = dot(oc, dir);
     let sd = bb * bb - (dot(oc, oc) - rs * rs);

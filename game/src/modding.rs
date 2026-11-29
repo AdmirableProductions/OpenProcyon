@@ -845,6 +845,28 @@ fn wants_layer(rel: &str, doc: Option<&Value>) -> bool {
     rel == crate::render::PROFILE && doc.is_some_and(|v| v.get("layer") == Some(&Value::Bool(true)))
 }
 
+/// Not retail: the layered `data/render/look.json` this launch's mods would write, without rebuilding the overlay.
+/// `mods` is overlay order (content, then the active mods). Missing or unreadable files are skipped.
+pub fn merged_look(base: &Path, mods: &[PathBuf]) -> Option<Value> {
+    let mut doc = crate::data::load_as::<Value>(&base.join(crate::render::PROFILE), None).ok();
+    for m in mods {
+        let path = m.join(crate::render::PROFILE);
+        let Ok(v) = crate::data::load_as::<Value>(&path, None) else { continue };
+        match merge_rule(crate::render::PROFILE, Some(&v)) {
+            MergeRule::Layered => {
+                let over = without_layer(&v);
+                match &mut doc {
+                    Some(prev) => merge(prev, &over),
+                    None => doc = Some(over),
+                }
+            }
+            MergeRule::Replaced => doc = Some(without_layer(&v)),
+            _ => {}
+        }
+    }
+    doc
+}
+
 /// A copy of `v` without the `"layer"` flag, so the overlay file the game reads is a plain profile.
 fn without_layer(v: &Value) -> Value {
     let mut v = v.clone();
@@ -1274,7 +1296,10 @@ mod tests {
         assert_eq!(look["compare"]["master"], "F1");
         assert_eq!(look["engines"]["reach"], serde_json::json!(0.6));
         assert_eq!(look["black_holes"]["horizon"], serde_json::json!(0.125));
-        assert_eq!(look["black_holes"]["consume_wrecks"]["stretch"], serde_json::json!(4));
+        assert_eq!(look["black_holes"]["kill"], serde_json::json!(true));
+        assert_eq!(look["black_holes"]["consume_shots"], serde_json::json!(true));
+        assert_eq!(look["reload"], serde_json::json!("L"));
+        assert_eq!(look["black_holes"]["consume_wrecks"]["stretch"], serde_json::json!(12));
         assert_eq!(look["black_holes"]["consume_wrecks"]["vanish"], serde_json::json!(0.04));
         assert_eq!(look["sails"]["billow"], serde_json::json!(0.03));
         assert_eq!(look["sails"]["wave"], serde_json::json!(5.0));

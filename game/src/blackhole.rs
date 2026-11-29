@@ -78,10 +78,15 @@ impl Pull {
     /// Pull (units/s²) at `distance`: zero outside the radius and inside the core; in between it rises linearly with the depth
     /// inside the edge over one core width (measured ramp 36 units on the Small hole), then stays at `strength`.
     pub fn accel(&self, distance: f32, length: f32, mass: f32) -> f32 {
-        if distance > self.radius || distance <= self.core() {
+        self.accel_towards(distance, length, mass, self.core())
+    }
+
+    /// Like [`Self::accel`], but the pull stops inside `core` (the live-ship kill radius) instead of [`Self::core`].
+    pub fn accel_towards(&self, distance: f32, length: f32, mass: f32, core: f32) -> f32 {
+        if distance > self.radius || distance <= core {
             return 0.0;
         }
-        self.strength(length, mass) * ((self.radius - distance) / self.core()).min(1.0)
+        self.strength(length, mass) * ((self.radius - distance) / core.max(1e-4)).min(1.0)
     }
 }
 
@@ -252,11 +257,13 @@ pub fn pull(
     mut commands: Commands,
     time: Res<Time>,
     lib: Res<crate::combat::Library>,
+    extras: Option<Res<crate::look_flags::LookExtras>>,
     holes: Query<(&Transform, &Pull), Without<Ship>>,
     wells: Query<(&Transform, &crate::combat::lob::GravWell), (Without<Ship>, Without<crate::Joining>)>,
     mut ships: Query<(Entity, &Ship, &mut Transform, &mut Health, Option<&Docker>, Option<&mut Caught>, Option<&mut crate::cloak::Cloak>, Has<crate::collision::Pinned>)>,
 ) {
     let dt = time.delta_secs();
+    let kill_share = extras.as_deref().and_then(|e| e.kill_share());
     for (e, ship, mut tf, mut health, docker, caught, mut cloak, pinned) in &mut ships {
         if health.destroyed || pinned || docker.is_some_and(Docker::is_docked) {
             continue;
@@ -265,9 +272,10 @@ pub fn pull(
         let (mut accel, mut in_radius, mut in_core) = (Vec3::ZERO, false, false);
         for (hole, pull) in &holes {
             let distance = horizontal(hole.translation, tf.translation).length();
+            let core = kill_share.map(|s| s * pull.radius).unwrap_or_else(|| pull.core());
             in_radius |= distance <= pull.radius;
-            in_core |= distance <= pull.core();
-            accel += pull_dir(hole.translation, tf.translation) * pull.accel(distance, class.length, class.phys.mass);
+            in_core |= distance <= core;
+            accel += pull_dir(hole.translation, tf.translation) * pull.accel_towards(distance, class.length, class.phys.mass, core);
         }
         // A gravity charge's well goes through the same force helper (decoded), straight at its centre, with no core.
         for (well, w) in &wells {
@@ -379,7 +387,9 @@ pub fn update(
 }
 
 mod consume;
+mod shots;
 pub use consume::{ConsumeWrecks, WreckGulp, WreckInfall, consume_wrecks};
+pub use shots::{ConsumeShots, ShotGulp, consume_shots};
 
 #[cfg(test)]
 mod tests;

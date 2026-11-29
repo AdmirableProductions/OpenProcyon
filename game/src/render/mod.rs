@@ -51,6 +51,7 @@ mod kit;
 mod lights;
 mod materials;
 mod nebulae;
+mod reload;
 mod replace;
 mod rules;
 pub(crate) mod sails;
@@ -156,6 +157,8 @@ pub struct Look {
     pub sun_intensity: f32,
     /// Not retail: drape an energy net over a mast and move it off a destroyed sail (`nets.mast`). Off unless the compare master is also on.
     pub net_by_mast: bool,
+    /// Not retail: live-reload the look profile (`reload`). Off unless set.
+    pub reload: Option<reload::LookReload>,
 }
 
 /// A number from the profile, or `d` when absent.
@@ -227,6 +230,7 @@ impl Look {
             sun_color: rgb(&v["sun"]["color"]).unwrap_or(Vec3::ONE),
             sun_intensity: num(&v["sun"]["intensity"], 1.0),
             net_by_mast: v["nets"]["mast"].as_bool().unwrap_or(false),
+            reload: reload::parse(v),
             flags: crate::flag::Cloth {
                 flutter: num(&v["flags"]["flutter"], 0.0),
                 lit: v["flags"]["lit"].as_bool().unwrap_or(false),
@@ -238,7 +242,7 @@ impl Look {
 
 impl Look {
     /// The profile without the blocks whose shader the overlay (`root`) lacks.
-    fn with_shaders(mut self, root: &std::path::Path) -> Look {
+    pub(super) fn with_shaders(mut self, root: &std::path::Path) -> Look {
         /// One row per block: the profile field, the name a warning uses and the shaders the block needs (all of them).
         macro_rules! gate {
             ($($field:ident, $block:literal, [$($shader:expr),+];)+) => {$(
@@ -299,7 +303,7 @@ fn has_shader(root: &std::path::Path, block: &str, shader: &str) -> bool {
 
 /// The render profile with the mods' sky and nebula accents added. A file that is present but invalid is reported (file, mod,
 /// line and column) and left out: without a profile the classic look stays on, and the error says why.
-fn profile_json(root: &std::path::Path, base: &std::path::Path) -> Option<serde_json::Value> {
+pub(super) fn profile_json(root: &std::path::Path, base: &std::path::Path) -> Option<serde_json::Value> {
     let read = |rel: &str, instead: &str| crate::data::load_or_base::<serde_json::Value>(&root.join(rel), Some(&base.join(rel)), instead);
     let mut v = read(PROFILE, "the render profile is off (classic look)")?;
     add_mod_skies(&mut v, read(SKIES, "its sky accents are left out"));
@@ -313,14 +317,21 @@ fn sync_look_extras(
     compare: Option<Res<compare::Compare>>,
     mut extras: ResMut<crate::look_flags::LookExtras>,
     mut consume: ResMut<crate::blackhole::ConsumeWrecks>,
+    mut shots: ResMut<crate::blackhole::ConsumeShots>,
 ) {
     let consume_wrecks = look.black_holes.as_ref().and_then(|b| b.consume_wrecks);
     if let Some(settings) = consume_wrecks {
         *consume = settings;
     }
+    let consume_shots = look.black_holes.as_ref().and_then(|b| b.consume_shots);
+    if let Some(settings) = consume_shots {
+        *shots = settings;
+    }
     let next = crate::look_flags::LookExtras {
         mast_nets: look.net_by_mast,
         consume_wrecks: consume_wrecks.is_some(),
+        consume_shots: consume_shots.is_some(),
+        kill: look.black_holes.as_ref().and_then(|b| b.kill.map(|k| k.share(b.horizon))),
         black_holes: compare::shown(compare.as_deref(), "black_holes"),
         master: compare.as_deref().map(|c| c.master_on()).unwrap_or(true),
     };
@@ -358,12 +369,15 @@ pub fn plugin(app: &mut App) {
         .insert_resource(crate::look_flags::LookExtras {
             mast_nets: look.net_by_mast,
             consume_wrecks: look.black_holes.as_ref().and_then(|b| b.consume_wrecks).is_some(),
+            consume_shots: look.black_holes.as_ref().and_then(|b| b.consume_shots).is_some(),
+            kill: look.black_holes.as_ref().and_then(|b| b.kill.map(|k| k.share(b.horizon))),
             black_holes: true,
             master: true,
         })
         .insert_resource(look.black_holes.as_ref().and_then(|b| b.consume_wrecks).unwrap_or_default())
+        .insert_resource(look.black_holes.as_ref().and_then(|b| b.consume_shots).unwrap_or_default())
         .insert_resource(look)
-        .add_systems(Update, (sync_look_extras, camera, anti_alias.after(camera), (sun, sky_light).after(crate::scenario::apply_lighting)));
+        .add_systems(Update, (reload::tick, sync_look_extras.after(reload::tick), camera, anti_alias.after(camera), (sun, sky_light).after(crate::scenario::apply_lighting)));
     // Not retail: no `compare` object, and none of these systems exist.
     if let Some(c) = compare::parse(&v) {
         app.insert_resource(c).add_systems(Update, compare::keys).add_systems(

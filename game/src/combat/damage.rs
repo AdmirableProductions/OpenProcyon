@@ -127,9 +127,14 @@ pub fn spawn_debris(commands: &mut Commands, assets: &AssetServer, fxl: &FxLib, 
 }
 
 /// Debris pieces drift on with their ship's velocity, sink and tumble, then go.
-pub fn debris(mut commands: Commands, time: Res<Time>, mut q: Query<(Entity, &mut Transform, &mut Debris, Option<&DebrisSmoke>)>, mut smokes: Query<&mut fx::Fx>) {
+pub fn debris(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut q: Query<(Entity, &mut Transform, &mut Debris, Option<&DebrisSmoke>, Has<crate::blackhole::WreckInfall>)>,
+    mut smokes: Query<&mut fx::Fx>,
+) {
     let dt = time.delta_secs().min(0.1);
-    for (e, mut tf, mut d, smoke) in &mut q {
+    for (e, mut tf, mut d, smoke, pulled) in &mut q {
         d.age += dt;
         if d.age > DEBRIS_SMOKE_TIME
             && let Some(DebrisSmoke(s)) = smoke
@@ -138,6 +143,9 @@ pub fn debris(mut commands: Commands, time: Res<Time>, mut q: Query<(Entity, &mu
                 fx.emitting = false;
             }
             commands.entity(e).remove::<DebrisSmoke>();
+        }
+        if pulled {
+            continue;
         }
         if d.age > DEBRIS_LIFE {
             commands.entity(e).despawn();

@@ -5,6 +5,7 @@ use bevy::math::ops;
 use bevy::prelude::*;
 
 use super::{BlackHole, Pull};
+use crate::combat::Debris;
 use crate::look_flags::LookExtras;
 use crate::{Health, Ship};
 
@@ -146,14 +147,21 @@ pub fn consume_wrecks(
     time: Res<Time>,
     extras: Option<Res<LookExtras>>,
     settings: Option<Res<ConsumeWrecks>>,
-    holes: Query<(&Transform, &Pull), (With<BlackHole>, Without<Ship>)>,
+    holes: Query<(&Transform, &Pull), (With<BlackHole>, Without<Ship>, Without<Debris>)>,
     mut wrecks: Query<(Entity, &mut Transform, &Ship, &Health, Option<&mut WreckInfall>, Has<crate::combat::Sinking>)>,
+    mut pieces: Query<(Entity, &mut Transform, &Debris, Option<&mut WreckInfall>), (Without<Ship>, Without<BlackHole>)>,
 ) {
     let on = extras.is_some_and(|e| e.use_consume_wrecks());
     let settings = settings.as_deref().copied().unwrap_or_default();
     let dt = time.delta_secs();
     if !on {
         for (e, mut tf, _, _, infall, _) in &mut wrecks {
+            if infall.is_some() {
+                commands.entity(e).remove::<WreckInfall>().remove::<WreckGulp>();
+                tf.scale = Vec3::ONE;
+            }
+        }
+        for (e, mut tf, _, infall) in &mut pieces {
             if infall.is_some() {
                 commands.entity(e).remove::<WreckInfall>().remove::<WreckGulp>();
                 tf.scale = Vec3::ONE;
@@ -195,9 +203,40 @@ pub fn consume_wrecks(
             commands.entity(e).insert(WreckGulp);
         }
     }
+    for (e, mut tf, debris, mut infall) in &mut pieces {
+        if infall.as_deref().is_some_and(|w| w.vanished) {
+            commands.entity(e).despawn();
+            continue;
+        }
+        let (hole, radius, vel) = if let Some(w) = infall.as_deref() {
+            (w.hole, w.radius, w.velocity)
+        } else if let Some(found) = nearest_hole(&holes, tf.translation) {
+            (found.0, found.1, debris.vel.with_y(0.0))
+        } else {
+            continue;
+        };
+        let core = radius / 4.0;
+        let (pos, vel) = infall_step(tf.translation, vel, hole, radius, core, dt, settings.accel, settings.accel_core, settings.swirl, settings.vanish);
+        tf.translation = pos;
+        let distance = inward(hole, pos).length();
+        let (along, thin) = spaghetti_scale(distance, radius, settings.vanish, settings.stretch, settings.thin);
+        let (rot, scale) = spaghetti_pose(hole, pos, along, thin);
+        tf.rotation = rot;
+        tf.scale = scale;
+        let gone = vanished(distance, radius, settings.vanish);
+        if let Some(w) = infall.as_deref_mut() {
+            w.velocity = vel;
+            w.vanished = gone;
+        } else {
+            commands.entity(e).insert(WreckInfall { velocity: vel, hole, radius, vanished: gone });
+        }
+        if gone {
+            commands.entity(e).insert(WreckGulp);
+        }
+    }
 }
 
-fn nearest_hole(holes: &Query<(&Transform, &Pull), (With<BlackHole>, Without<Ship>)>, at: Vec3) -> Option<(Vec3, f32)> {
+fn nearest_hole(holes: &Query<(&Transform, &Pull), (With<BlackHole>, Without<Ship>, Without<Debris>)>, at: Vec3) -> Option<(Vec3, f32)> {
     holes
         .iter()
         .filter_map(|(tf, pull)| {

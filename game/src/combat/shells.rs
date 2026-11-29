@@ -50,6 +50,13 @@ impl Shell {
     pub fn class_and_velocity(&self) -> (&str, Vec3) {
         (&self.bullet, self.vel)
     }
+    pub fn velocity(&self) -> Vec3 {
+        self.vel
+    }
+    /// Not retail: add to the shell's velocity (a look effect, such as a hole's pull on shots).
+    pub fn add_velocity(&mut self, delta: Vec3) {
+        self.vel += delta;
+    }
 }
 
 /// Core damage of one hit on a destroyed vital section: `roll` x (sum of core% over destroyed vital sections) / 100.

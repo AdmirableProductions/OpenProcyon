@@ -17,6 +17,13 @@ fn absent_without_the_key_and_the_horizon_is_the_kill_core_by_default() {
     assert_eq!(custom.accel, 4.0);
     assert_eq!(custom.vanish, 0.25);
     assert!(parse(&json!({"consume_wrecks": false})).unwrap().consume_wrecks.is_none());
+    assert!(b.kill.is_none() && b.consume_shots.is_none());
+    assert!(parse(&json!({"kill": true})).unwrap().kill == Some(KillRadius::Horizon));
+    assert_eq!(parse(&json!({"kill": 0.1})).unwrap().kill, Some(KillRadius::Share(0.1)));
+    assert!(parse(&json!({"kill": false})).unwrap().kill.is_none());
+    let shots = parse(&json!({"consume_shots": true})).unwrap().consume_shots.unwrap();
+    assert_eq!(shots, crate::blackhole::ConsumeShots::defaults());
+    assert!(parse(&json!({"consume_shots": false})).unwrap().consume_shots.is_none());
     assert!(b.disc.inner > b.horizon && b.disc.outer > b.disc.inner && b.disc.outer <= 1.0);
 }
 
@@ -46,6 +53,8 @@ fn a_smaller_horizon_is_only_visual_the_kill_core_stays() {
     assert!((u.shape.x - 0.125 * pull.radius).abs() < 1e-5, "drawn pit is the profile horizon");
     assert_eq!(u.shape.y, pull.core(), "the kill core is unchanged");
     assert!(u.shape.x < u.shape.y);
+    assert!((b.shadow_core(&pull) - 0.125 * pull.radius).abs() < 1e-5, "the sky shadow follows the drawn horizon");
+    assert_eq!(parse(&json!({})).unwrap().shadow_core(&pull), pull.core(), "the default horizon is still the kill core");
 }
 
 fn app() -> App {

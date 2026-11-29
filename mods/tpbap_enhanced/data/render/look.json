@@ -1,5 +1,6 @@
 {
   "layer": true,
+  "reload": "L",
   "camera": {
     "bloom": 0.09,
     "bloom_threshold": 1.0,
@@ -151,8 +152,9 @@
   "black_holes": {
     "replace": true,
     "horizon": 0.125,
+    "kill": true,
     "ring": 0.006,
-    "lensing": 0.04,
+    "lensing": 0.08,
     "disc": {
       "color": [
         1.0,
@@ -185,12 +187,13 @@
         0.03
       ]
     },
+    "consume_shots": true,
     "consume_wrecks": {
       "accel": 0.08,
       "accel_core": 0.55,
-      "swirl": 0.45,
-      "stretch": 4,
-      "thin": 0.12,
+      "swirl": 0.8,
+      "stretch": 12,
+      "thin": 0.04,
       "vanish": 0.04
     }
   },

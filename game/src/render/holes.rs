@@ -1,7 +1,8 @@
 //! Not retail: black holes of the render profile (`black_holes` block, drawn with the mod's `shaders/blackhole.wesl`). The retail
 //! look is only its additive ribbons (`blackhole.rs`); this puts a flat disc of the pull's radius in the hole's plane, just under
-//! the ships: a black horizon exactly as wide as the kill core (`Pull::core`), a thin bright ring on its edge that marks the kill
-//! zone at any zoom, a hot accretion disc of swirling gas (the baked noise the profile's clouds are made of, `volnoise.rs`) that
+//! the ships: a black horizon (default as wide as the kill core, `Pull::core`; `horizon` shrinks or grows the drawn pit, including
+//! the volume's black ball and the sky's round shadow), a thin bright ring on its edge, a hot accretion disc of swirling gas
+//! (the baked noise the profile's clouds are made of, `volnoise.rs`) that
 //! turns the way the pull swirls (clockwise seen from above), fading to nothing at the pull radius, and a flash when a ship is
 //! swallowed. Without `replace` the retail ribbons stay on top as the infalling streams; with
 //! it the retail glow and beam layers are hidden (`replace.rs`) and the hole's own vortex strips are restyled as thin, hot infall
@@ -24,7 +25,7 @@ use serde_json::Value;
 
 use super::volnoise::NoiseVolume;
 use super::{Look, num, rgb};
-use crate::blackhole::{BlackHole, ConsumeWrecks, Pull, Swallowed, WreckGulp};
+use crate::blackhole::{BlackHole, ConsumeWrecks, Pull, ShotGulp, Swallowed, WreckGulp};
 
 pub const SHADER: &str = "shaders/blackhole.wesl";
 
@@ -34,7 +35,8 @@ const FLASH_SECONDS: f32 = 1.0;
 /// The `black_holes` block; every size is a share of the hole's pull radius.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlackHoles {
-    /// Radius of the black horizon; the default 0.25 is `Pull::core()`'s share, so the black area is the kill zone.
+    /// Radius of the black horizon, a share of the pull radius; the default 0.25 is `Pull::core()`'s share, so the black area
+    /// marks the kill zone unless `kill` is set. The volume shader and the sky's shadow follow this, not the retail core.
     pub horizon: f32,
     /// Thickness of the bright ring on the horizon's edge (never thinner than a pixel and a half on screen).
     pub ring: f32,
@@ -64,6 +66,28 @@ pub struct BlackHoles {
     pub volume: Option<(f32, f32)>,
     /// Not retail: draw destroyed hulls inside the pull radius into the hole. Off unless set (`consume_wrecks`).
     pub consume_wrecks: Option<ConsumeWrecks>,
+    /// Not retail: live-ship kill radius. Off (retail `Pull::core()`) unless set (`kill`).
+    pub kill: Option<KillRadius>,
+    /// Not retail: pull shells into the hole and destroy them at the kill horizon. Off unless set (`consume_shots`).
+    pub consume_shots: Option<crate::blackhole::ConsumeShots>,
+}
+
+/// Not retail: the live-ship kill radius as a share of the pull radius (`black_holes.kill`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KillRadius {
+    /// Use the visual `horizon`.
+    Horizon,
+    /// An explicit share of the pull radius.
+    Share(f32),
+}
+
+impl KillRadius {
+    pub fn share(self, horizon: f32) -> f32 {
+        match self {
+            Self::Horizon => horizon,
+            Self::Share(s) => s,
+        }
+    }
 }
 
 /// How far down (0..1 of the depth) the whirlpool's funnel is at `share` of the pull radius: a gravity well, nearly flat at the
@@ -153,7 +177,35 @@ pub fn parse(v: &Value) -> Option<BlackHoles> {
             rim: rgb(&v["funnel"]["rim"]).unwrap_or(Vec3::new(0.3, 0.18, 0.65)).max(Vec3::ZERO),
             volume: v["volume"].is_object().then(|| (num(&v["volume"]["thickness"], 0.14).clamp(0.02, 0.5), num(&v["volume"]["steps"], 32.0).clamp(8.0, 96.0))),
             consume_wrecks: parse_consume(&v["consume_wrecks"]),
+            kill: parse_kill(&v["kill"]),
+            consume_shots: parse_shots(&v["consume_shots"]),
         }
+    })
+}
+
+/// Not retail: `kill` is off when absent or false; `true` uses the visual horizon; a number is a share of the pull radius.
+fn parse_kill(v: &Value) -> Option<KillRadius> {
+    if v.as_bool() == Some(false) || v.is_null() {
+        return None;
+    }
+    if v.as_bool() == Some(true) {
+        return Some(KillRadius::Horizon);
+    }
+    v.as_f64().map(|_| KillRadius::Share(num(v, 0.25).clamp(0.0, 0.95)))
+}
+
+/// Not retail: `consume_shots` is off when absent or false; `true` uses the defaults; an object overrides any of them.
+fn parse_shots(v: &Value) -> Option<crate::blackhole::ConsumeShots> {
+    if v.as_bool() == Some(false) || v.is_null() {
+        return None;
+    }
+    if !v.is_object() && v.as_bool() != Some(true) {
+        return None;
+    }
+    Some(crate::blackhole::ConsumeShots {
+        accel: num(&v["accel"], crate::blackhole::ConsumeShots::ACCEL).clamp(0.0, 16.0),
+        accel_core: num(&v["accel_core"], crate::blackhole::ConsumeShots::ACCEL_CORE).clamp(0.0, 32.0),
+        swirl: num(&v["swirl"], crate::blackhole::ConsumeShots::SWIRL).clamp(0.0, 4.0),
     })
 }
 
@@ -268,10 +320,10 @@ impl BlackHoles {
         centre - Vec3::Y * ((self.depth + self.drop) * pull.radius)
     }
 
-    /// The radius of the hole's round shadow and of the bending around it: the kill core for a flat hole, the throat for a
+    /// The radius of the hole's round shadow and of the bending around it: the visual horizon for a flat hole, the throat for a
     /// whirlpool (whose throat is already black, so the shadow is only the point everything falls toward).
     pub fn shadow_core(&self, pull: &Pull) -> f32 {
-        if self.depth > 0.0 { self.throat * pull.radius } else { pull.core() }
+        if self.depth > 0.0 { self.throat * pull.radius } else { self.horizon * pull.radius }
     }
 }
 
@@ -445,7 +497,7 @@ fn update_discs(
         let Ok((at, pull)) = holes.get(parent.parent()) else { continue };
         disc.flash = (disc.flash - time.delta_secs() / FLASH_SECONDS).max(0.0);
         let flash = disc.flash * disc.flash;
-        if flash == disc.shown && !at.is_changed() {
+        if flash == disc.shown && !at.is_changed() && !look.is_changed() {
             continue;
         }
         let Some(mut m) = materials.get_mut(&mat.0) else { continue };
@@ -455,7 +507,11 @@ fn update_discs(
 }
 
 /// A ship the hole swallows, or a wreck that vanishes into it, flashes the ring and the disc.
-fn flash_on_swallow(new: Query<&GlobalTransform, Or<(Added<Swallowed>, Added<WreckGulp>)>>, holes: Query<(&Pull, &GlobalTransform)>, mut discs: Query<(&ChildOf, &mut HoleDisc)>) {
+fn flash_on_swallow(
+    new: Query<&GlobalTransform, Or<(Added<Swallowed>, Added<WreckGulp>, Added<ShotGulp>)>>,
+    holes: Query<(&Pull, &GlobalTransform)>,
+    mut discs: Query<(&ChildOf, &mut HoleDisc)>,
+) {
     for ship in &new {
         for (parent, mut disc) in &mut discs {
             let Ok((pull, at)) = holes.get(parent.parent()) else { continue };
@@ -565,7 +621,7 @@ fn update_volumes(
         let Ok((at, pull)) = holes.get(parent.parent()) else { continue };
         disc.flash = (disc.flash - time.delta_secs() / FLASH_SECONDS).max(0.0);
         let flash = disc.flash * disc.flash;
-        if flash == disc.shown && !at.is_changed() {
+        if flash == disc.shown && !at.is_changed() && !look.is_changed() {
             continue;
         }
         let Some(mut m) = materials.get_mut(&mat.0) else { continue };

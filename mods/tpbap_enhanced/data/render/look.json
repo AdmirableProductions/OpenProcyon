@@ -1335,7 +1335,7 @@
   ],
   "engines": {
     "length": 0.36,
-    "reach": 1.2,
+    "reach": 0.6,
     "width": 0.038,
     "brightness": 2.2,
     "core": [

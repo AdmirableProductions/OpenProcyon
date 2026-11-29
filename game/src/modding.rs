@@ -1272,7 +1272,7 @@ mod tests {
         let look: Value = read(&out.join("data/render/look.json")).unwrap();
         assert!(look.get("layer").is_none());
         assert_eq!(look["compare"]["master"], "F1");
-        assert_eq!(look["engines"]["reach"], serde_json::json!(1.2));
+        assert_eq!(look["engines"]["reach"], serde_json::json!(0.6));
         assert_eq!(look["sails"]["billow"], serde_json::json!(0.03));
         assert_eq!(look["sails"]["wave"], serde_json::json!(5.0));
         assert_eq!(look["sails"]["params"], serde_json::json!([0.3, 0.55, 0.004, 0.06]));

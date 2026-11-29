@@ -562,7 +562,7 @@ fn split_wedge_fan(wedges: usize) -> Mesh {
     let mut idx = vec![];
     let rib = |k: usize| {
         let a = std::f32::consts::PI * k as f32 / wedges as f32;
-        [10.0 * a.cos(), 10.0 * a.sin(), 0.0]
+        [10.0 * ops::cos(a), 10.0 * ops::sin(a), 0.0]
     };
     for k in 0..wedges {
         let base = pos.len() as u32;
@@ -685,7 +685,7 @@ fn fold_like_shader(b: &Billow, i: usize, s: &Sails, wind: f32, clock: f32, phas
     let bel = belly(p, b.size, phase, clock, wind);
     let kr = std::f32::consts::TAU / b.size.max(1e-3);
     let rarg = phase + clock * s.motion_speed - kr * (p.y + 0.6 * p.x);
-    let along = amp * bel + travel * 0.5 * (1.0 + rarg.sin());
+    let along = amp * bel + travel * 0.5 * (1.0 + ops::sin(rarg));
     let extra = b.normal[i] * (b.pin[i] * along);
     let close = s.fan.as_ref().map_or(0.0, |fan| fan.close_start);
     match b.fan.get(i).copied().flatten() {
@@ -937,7 +937,7 @@ fn smooth_stays_off_unless_the_profile_sets_it() {
     assert!(!b.smooth);
     for p in b.fan.iter().flatten() {
         assert_eq!((p.cap, p.scale), (0.0, 1.0));
-        let old = p.pivot + p.to_mast * 0.7 + Quat::IDENTITY.slerp(p.shut, 0.7) * p.rest + p.n * (0.3 * 0.7 * p.rim * (p.span * 7.0 * std::f32::consts::TAU).sin());
+        let old = p.pivot + p.to_mast * 0.7 + Quat::IDENTITY.slerp(p.shut, 0.7) * p.rest + p.n * (0.3 * 0.7 * p.rim * ops::sin(p.span * 7.0 * std::f32::consts::TAU));
         assert_eq!(fanned(p, 0.7, 7.0, 0.3), old);
     }
 }
@@ -1002,9 +1002,9 @@ fn smooth_shape(d: &[Vec4], i: usize, p: Vec3, delta: Vec3, m: &Moved) -> Vec3 {
     let (r0, r1, r2, n) = (d[at], d[at + 1], d[at + 2], d[at + 4].truncate());
     let size = m.size.max(1e-3);
     let k = 6.0 / size;
-    let belly = (0.65 + 0.25 * (1.1 * m.clock + m.phase).sin() + 0.12 * (3.3 * m.clock - k * (q.y + 0.6 * q.x) + m.phase).sin()) * (0.3 + 0.7 * m.wind);
+    let belly = (0.65 + 0.25 * ops::sin(1.1 * m.clock + m.phase) + 0.12 * ops::sin(3.3 * m.clock - k * (q.y + 0.6 * q.x) + m.phase)) * (0.3 + 0.7 * m.wind);
     let rarg = m.phase + m.clock * m.motion_speed - std::f32::consts::TAU / size * (q.y + 0.6 * q.x);
-    let along = m.amp * belly + m.travel * 0.5 * (1.0 + rarg.sin());
+    let along = m.amp * belly + m.travel * 0.5 * (1.0 + ops::sin(rarg));
     let lift = n * ((r0.x + r1.truncate().dot(delta)) * along);
     if r1.w > 0.5 {
         let f = 1 + FAN_ROWS * r2.w as usize;
@@ -1013,7 +1013,7 @@ fn smooth_shape(d: &[Vec4], i: usize, p: Vec3, delta: Vec3, m: &Moved) -> Vec3 {
         let len = v.length();
         let turn = if len > 1e-6 { Quat::IDENTITY.slerp(arc(v / len, target.truncate()), m.fa) } else { Quat::IDENTITY };
         let span = r0.z + r2.truncate().dot(delta);
-        let tri = (span * m.pleats * std::f32::consts::TAU).sin();
+        let tri = ops::sin(span * m.pleats * std::f32::consts::TAU);
         let mut depth = m.depth * plane.w * m.fa;
         if pivot.w > 0.0 {
             depth = depth.min(pivot.w * (1.0 - m.fa).max(0.0));
@@ -1050,14 +1050,14 @@ fn smooth_normal(d: &[Vec4], i: usize, p: Vec3, rest_normal: Vec3, m: &Moved) ->
 /// not indices, each with a UV island of its own, drawn twice (the back with opposite normals and winding), hanging off a
 /// yard `aft` behind a mast that stands on the centre line at z = 0, leaning back `lean` radians. Also the mast's points.
 fn two_sided_navy_fan(wedges: usize, r: f32, hub: Vec3, lean: f32) -> (Mesh, Vec<Vec3>) {
-    let (u, v) = (Vec3::X, Vec3::new(0.0, lean.cos(), -lean.sin()));
+    let (u, v) = (Vec3::X, Vec3::new(0.0, ops::cos(lean), -ops::sin(lean)));
     let n = u.cross(v);
     let (mut pos, mut nor, mut uv, mut idx) = (vec![], vec![], vec![], vec![]);
     for side in [1.0f32, -1.0] {
         for k in 0..wedges {
             let rib = |k: usize| {
                 let a = std::f32::consts::PI * k as f32 / wedges as f32;
-                (hub + r * (a.cos() * u + a.sin() * v)).to_array()
+                (hub + r * (ops::cos(a) * u + ops::sin(a) * v)).to_array()
             };
             let base = pos.len() as u32;
             pos.extend([hub.to_array(), rib(k), rib(k + 1)]);

@@ -160,7 +160,7 @@ fn fold(p: vec3<f32>, rest_normal: vec3<f32>, local: u32) -> Folded {
     return out;
 }
 
-// Not retail (`smooth` in sails.rs `subdivide_with`): how far a sail is shut and how far it bellies, the same for every point
+// Not retail: (`smooth` in sails.rs `subdivide_with`) how far a sail is shut and how far it bellies, the same for every point
 struct Moved {
     // the fold amount (0 open .. the profile's `furl`) and the fan close amount (`fan_amount` in sails.rs)
     a: f32,

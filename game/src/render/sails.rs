@@ -329,10 +329,10 @@ struct FanPoint {
     /// The line the fan closes onto, from the pivot (`shut` turns `rest` onto it), and the fan's longest rib.
     target: Vec3,
     radius: f32,
-    /// Not retail (`smooth`): the most the pleats wave out at the rim for each share of the fan still open (mesh units), so
+    /// Not retail: (`smooth`) the most the pleats wave out at the rim for each share of the fan still open (mesh units), so
     /// they never get steeper than `PLEAT_SLOPE` as the fan narrows. 0 = no limit, as before.
     cap: f32,
-    /// Not retail (`smooth`): this fan's size over the cut mesh's (`Billow::size`), which scales its pleats. 1 = the whole
+    /// Not retail: (`smooth`) this fan's size over the cut mesh's (`Billow::size`), which scales its pleats. 1 = the whole
     /// mesh's size, as before.
     scale: f32,
 }
@@ -657,7 +657,7 @@ fn subdivide(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Bil
 /// Not retail: steepest slope (rise over run across the cloth) the pleats of a closing `smooth` fan reach. Engine choice.
 const PLEAT_SLOPE: f32 = 0.35;
 
-/// `subdivide`. With `smooth` (Not retail) the cloth is shaped as one sheet instead: its pin comes from where a point lies in
+/// `subdivide`. With `smooth` (Not retail:) the cloth is shaped as one sheet instead: its pin comes from where a point lies in
 /// its sail, not from the texture (each wedge of a retail fan has a UV island of its own, so the UV pin held every rib still
 /// and bellied each wedge into a dome of its own), each sail bellies along one outward axis (away from its mast when it has
 /// one; the coincident-vertex axis could flip from one point to the next and spike the cloth), a fan's belly and pleats scale
@@ -804,7 +804,7 @@ fn plane_normal(points: &[Vec3]) -> Option<Vec3> {
     Some(v)
 }
 
-/// Not retail (`smooth`): each cut vertex's pin (0 on its sail's outline, rising smoothly to 1 in its middle, times the sail's
+/// Not retail: (`smooth`) each cut vertex's pin (0 on its sail's outline, rising smoothly to 1 in its middle, times the sail's
 /// size over the mesh's) and the one outward axis its sail bellies along, from positions only, so coincident copies (wedge
 /// seams, the two sides of a two-sided sail) always agree. Each fan is a sail of its own here (fans can touch, and then share a
 /// `piece`): a fan point's pin follows its place in the fan (0 at the hub, the rim and the straight edge) and its pleats take
@@ -896,11 +896,11 @@ fn smooth_cloth(pos: &[Vec3], drawn: &[Vec3], piece: &[usize], fans: &mut [Optio
         let (shape, dir) = match &mut fans[i] {
             Some(p) => {
                 p.scale = f.share;
-                ((PI * p.span).sin() * (PI * p.rim.min(1.0)).sin(), if p.n.dot(f.axis) < 0.0 { -p.n } else { p.n })
+                (ops::sin(PI * p.span) * ops::sin(PI * p.rim.min(1.0)), if p.n.dot(f.axis) < 0.0 { -p.n } else { p.n })
             }
             None => {
                 let t = (Vec2::new(q.dot(f.e1), q.dot(f.e2)) - f.lo) / (f.hi - f.lo).max(Vec2::splat(1e-6));
-                ((PI * t.x.clamp(0.0, 1.0)).sin() * (PI * t.y.clamp(0.0, 1.0)).sin(), f.axis)
+                (ops::sin(PI * t.x.clamp(0.0, 1.0)) * ops::sin(PI * t.y.clamp(0.0, 1.0)), f.axis)
             }
         };
         pin[i] = shape.max(0.0) * f.share;
@@ -992,7 +992,7 @@ impl FanSail {
         Self::new_with(verts, hub, false)
     }
 
-    /// `new`. With `smooth` (Not retail), a two-sided fan, whose faces' normals cancel when summed, takes the plane its points
+    /// `new`. With `smooth` (Not retail:), a two-sided fan, whose faces' normals cancel when summed, takes the plane its points
     /// lie in instead of whatever the sum leaves (or no fan at all when they cancel exactly).
     fn new_with(verts: &[(Vec3, Vec3)], hub: Vec3, smooth: bool) -> Option<FanSail> {
         // a fan has many wedges; a handful of triangles about a point is a jib or a scrap: it keeps the roller fold
@@ -1091,7 +1091,7 @@ fn fan_amount(amount: f32, start: f32, peak: f32) -> f32 {
 /// A fan sail point folded `amount` (0 open, 1 shut) about its pivot: the angle closes onto the edge, the radius stays, and
 /// the cloth between the ribs waves smoothly out of the plane (`pleats` ribs, `depth` units at the rim) as it closes.
 fn fanned(p: &FanPoint, amount: f32, pleats: f32, depth: f32) -> Vec3 {
-    let tri = (p.span * pleats * std::f32::consts::TAU).sin();
+    let tri = ops::sin(p.span * pleats * std::f32::consts::TAU);
     p.pivot + p.to_mast * amount + Quat::IDENTITY.slerp(p.shut, amount) * p.rest + p.n * (pleat_depth(p, amount, depth) * p.rim * tri)
 }
 

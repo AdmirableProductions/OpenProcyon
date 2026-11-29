@@ -1234,3 +1234,16 @@ fn navy_manowar_smooth_cloth_stays_one_sheet_and_bends_gently() {
     assert!(normal < 150.0, "a shading normal leaves the cloth by {normal:.1} deg");
     assert!(inward <= 1e-4, "the open cloth dents inward by {inward}");
 }
+
+#[test]
+fn the_enhanced_look_restyles_silvers_emblem_sail_with_the_rest() {
+    // Silver's Man-O-War carries one sail whose material name has no "sail" in it (its emblem cloth), so the bare default left it
+    // with the classic look beside its restyled sails: no glow, no billow, and it stayed spread when the others furled.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods/tpbap_enhanced/data/render/look.json");
+    let look: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let s = parse(&look["sails"]).unwrap();
+    let name = |n: &str| GltfMaterialName(n.into());
+    assert!(s.matches(&name("js pirate orange.tga")) && s.matches(&name("js sails orange.tga")));
+    assert!(!s.matches(&name("piratehull1.tga")) && !s.matches(&name("pirate doorway.tga")), "the rest of a pirate ship stays as it is");
+}
+

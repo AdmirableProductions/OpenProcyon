@@ -1129,7 +1129,8 @@
       "sail_burned"
     ],
     "match": [
-      "sail"
+      "sail",
+      "pirate orange"
     ],
     "params": [
       0.3,

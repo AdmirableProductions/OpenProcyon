@@ -37,6 +37,17 @@ fn sizes_scale_with_the_pull_radius() {
     assert!(big.disc.y / small.disc.y > 4.0 && big.centre.w == 625.0);
 }
 
+#[test]
+fn a_smaller_horizon_is_only_visual_the_kill_core_stays() {
+    let b = parse(&json!({"horizon": 0.125})).unwrap();
+    let pull = Pull::for_terrain("Terrain_BlackHole_Small").unwrap();
+    let u = b.uniform(Vec3::ZERO, &pull, 0.0);
+    assert!((b.horizon - 0.125).abs() < 1e-6);
+    assert!((u.shape.x - 0.125 * pull.radius).abs() < 1e-5, "drawn pit is the profile horizon");
+    assert_eq!(u.shape.y, pull.core(), "the kill core is unchanged");
+    assert!(u.shape.x < u.shape.y);
+}
+
 fn app() -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))

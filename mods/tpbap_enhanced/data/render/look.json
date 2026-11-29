@@ -150,7 +150,7 @@
   },
   "black_holes": {
     "replace": true,
-    "horizon": 0.25,
+    "horizon": 0.125,
     "ring": 0.006,
     "lensing": 0.04,
     "disc": {
@@ -191,7 +191,7 @@
       "swirl": 0.45,
       "stretch": 4,
       "thin": 0.12,
-      "vanish": 0.08
+      "vanish": 0.04
     }
   },
   "nebulae": {

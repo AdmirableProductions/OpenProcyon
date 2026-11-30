@@ -63,8 +63,9 @@ fn gas(rel: vec3<f32>, rho: f32, half_h: f32, turn: f32, t: f32) -> vec3<f32> {
     // height in half-thicknesses
     let h = rel.y / half_h;
     let vo = h * 0.9;
-    let a = spiral(2.0 * (theta - 2.0 * lr), 0.9, lr * 0.7 + 1.3 + vo, vec2<f32>(4.0));
-    let wound = theta - 1.9 * lr + (a.g - 0.5) * 1.4;
+    // arms wind the other way so they trail clockwise flow (the retail vortex), without changing the spin direction
+    let a = spiral(2.0 * (theta + 2.0 * lr), 0.9, lr * 0.7 + 1.3 + vo, vec2<f32>(4.0));
+    let wound = theta + 1.9 * lr + (a.g - 0.5) * 1.4;
     let arm = pow(0.5 + 0.5 * cos(2.0 * wound), 1.2 * det);
     let near = 1.0 - smoothstep(1.0 * core, 2.0 * core, rho);
     let arms = mix(0.04 + 0.96 * arm, 1.0, near);

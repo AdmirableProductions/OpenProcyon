@@ -80,8 +80,9 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let turn = hole.disc.z * t * 6.2831853;
     let theta = atan2(-rel.z, rel.x) - turn;
     let lr = log(max(rho, 1.0) / max(radius, 1.0));
-    let w = spiral(2.0 * (theta - 2.0 * lr), 0.9, lr * 0.7 + t * 0.03 + 1.3, vec2<f32>(4.0)).g - 0.5;
-    let wound = theta - 1.9 * lr + w * 1.4;
+    // arms wind the other way so they trail clockwise flow (the retail vortex), without changing the spin direction
+    let w = spiral(2.0 * (theta + 2.0 * lr), 0.9, lr * 0.7 + t * 0.03 + 1.3, vec2<f32>(4.0)).g - 0.5;
+    let wound = theta + 1.9 * lr + w * 1.4;
 
     // two broad arms with dark gaps (the film's hole is two opposing streams of gas wound round a pale core); the gaps close
     // toward the lip so the eye is a full sheet
@@ -96,7 +97,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let strands = clamp(0.45 * f1 + 0.35 * f2 + 0.2 * f3, 0.0, 1.0);
     let fibre = smoothstep(0.3, 0.75, strands);
     // a coarse billow so the bands are not even
-    let billow = spiral(2.0 * (theta - 1.2 * lr), 1.3, lr * 0.8 + t * 0.02 + 5.0, vec2<f32>(4.0)).r;
+    let billow = spiral(2.0 * (theta + 1.2 * lr), 1.3, lr * 0.8 + t * 0.02 + 5.0, vec2<f32>(4.0)).r;
 
     let body = arms * (0.25 + 0.95 * fibre) * (0.55 + 0.9 * billow);
     let dens = smoothstep(0.1, 0.8, body + 0.2 * eye);

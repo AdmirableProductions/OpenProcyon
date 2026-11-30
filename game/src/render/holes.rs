@@ -203,6 +203,7 @@ fn parse_shots(v: &Value) -> Option<crate::blackhole::ConsumeShots> {
         return None;
     }
     Some(crate::blackhole::ConsumeShots {
+        reach: num(&v["reach"], crate::blackhole::ConsumeShots::REACH).clamp(0.0, 1.0),
         accel: num(&v["accel"], crate::blackhole::ConsumeShots::ACCEL).clamp(0.0, 16.0),
         accel_core: num(&v["accel_core"], crate::blackhole::ConsumeShots::ACCEL_CORE).clamp(0.0, 32.0),
         swirl: num(&v["swirl"], crate::blackhole::ConsumeShots::SWIRL).clamp(0.0, 4.0),
@@ -419,13 +420,13 @@ fn unstyle_ribbons(compare: Option<Res<super::compare::Compare>>, mut commands: 
 }
 
 /// Follows a hole that moves (the clock is the frame data's, so a hole that stays put never touches its material).
-fn update_ribbons(
-    look: Res<Look>,
-    holes: Query<(&Pull, &GlobalTransform, &MeshMaterial3d<RibbonMaterial>), (With<BlackHole>, Changed<GlobalTransform>)>,
-    mut materials: ResMut<Assets<RibbonMaterial>>,
-) {
+fn update_ribbons(look: Res<Look>, holes: Query<(Ref<GlobalTransform>, &Pull, &MeshMaterial3d<RibbonMaterial>), With<BlackHole>>, mut materials: ResMut<Assets<RibbonMaterial>>) {
     let Some(b) = &look.black_holes else { return };
-    for (pull, at, mat) in &holes {
+    let look_changed = look.is_changed();
+    for (at, pull, mat) in &holes {
+        if !look_changed && !at.is_changed() {
+            continue;
+        }
         if let Some(mut m) = materials.get_mut(&mat.0) {
             m.extension.u = b.ribbon(at.translation(), pull, look.fx_gain);
         }

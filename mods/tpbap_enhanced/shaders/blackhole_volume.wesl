@@ -2,7 +2,8 @@
 // our own work under the project licence). Like the storm clouds (volume.wesl): the box round the hole is drawn on its back faces
 // only, and this shader ray-marches the gas inside it with emission and absorption (Beer-Lambert), composited premultiplied over the
 // scene, ending at the scene's depth. The gas is a thin accretion disc with real thickness, pinched in the middle and flaring toward
-// the rim, so from the side it is a body, not a plate. It does not turn as one texture: it is sampled turned back by how far its
+// the rim, so from the side it is a body, not a plate. disc.x / disc.y (inner / outer, world units) size that annulus.
+// It does not turn as one texture: it is sampled turned back by how far its
 // radius has gone round, faster near the core (Keplerian), in two phases blended so it never winds up, as the storms are. The gas is
 // the baked noise looked up along log spirals (two arms, drawn out into fibres), carries thin hot veins, and is hottest at the core:
 // dark crimson at the rim, orange, amber, pale cream. In the middle is a solid black ball the size of the visual horizon (shape.x; the march ends
@@ -110,14 +111,22 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
         }
     }
 
-    // the scene: the march ends at the nearest hull or island (the depth prepass)
+    // the scene: the march ends at the nearest hull or island (the depth prepass). Water in the disc
+    // plane is ignored, so it cannot cancel the solid ball and leave the pit see-through.
     @if(DEPTH_PREPASS)
     {
         let sdp = prepass_utils::prepass_depth(in.position, 0u);
         if sdp > 0.0 {
-            let forward = -view.world_from_view[2].xyz;
-            let t_scene = (view.clip_from_view[3][2] / sdp) / max(dot(dir, forward), 0.05);
-            if t_scene < t1 {
+            let uv = (in.position.xy - view.viewport.xy) / view.viewport.zw;
+            let ndc = vec3<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), sdp);
+            let clip_w = view.world_from_clip * vec4<f32>(ndc, 1.0);
+            let world = clip_w.xyz / max(clip_w.w, 1e-6);
+            let t_scene = dot(world - eye, dir);
+            let rel_s = world - c;
+            let disc_h = max(hole.funnel.z, 1.0);
+            let in_disc_plane = length(vec2<f32>(rel_s.x, rel_s.z)) <= max(hole.disc.y, rs) * 1.05
+                && abs(rel_s.y) <= disc_h * 1.5;
+            if t_scene < t1 && !in_disc_plane {
                 t1 = t_scene;
                 ball = false;
             }
@@ -147,7 +156,8 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
         let pa = fract(t / period);
         let pb = fract(t / period + 0.5);
         let wa = 1.0 - abs(2.0 * pa - 1.0);
-        let sigma = 9.0 / radius;
+        // optical depth across the disc slab, so the gas hides what sits behind it
+        let sigma = 6.0 / max(hole.funnel.z, 1.0);
         for (var i = 0; i < 96; i = i + 1) {
             if f32(i) >= steps {
                 break;
@@ -155,40 +165,46 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
             let x = eye + dir * (t0 + (f32(i) + jitter) * dt);
             let rel = x - c;
             let rho = length(vec2<f32>(rel.x, rel.z));
-            if rho > radius || rho < rs * 0.9 {
+            // disc.inner / disc.outer (world units) size the gas annulus
+            let inner = max(hole.disc.x, rs);
+            let outer = max(hole.disc.y, inner + 0.01);
+            if rho > outer || rho < rs * 0.9 {
                 continue;
             }
-            let share = rho / radius;
-            // thin at the core, flaring toward the rim; gas thins away above and below
+            let share = saturate(rho / outer);
+            // thin at the inner lip, flaring toward the outer edge
             let hh = hole.funnel.z * (0.2 + 0.8 * share);
             let vy = rel.y / hh;
             let vertical = exp(-2.0 * vy * vy);
             if vertical < 0.02 {
                 continue;
             }
-            let edge = (1.0 - smoothstep(0.35, 0.95, share)) * smoothstep(rs * 0.9, rs * 1.25, rho);
+            let edge = (1.0 - smoothstep(outer * 0.88, outer, rho))
+                * smoothstep(inner, inner + max((outer - inner) * 0.08, 1.0), rho);
             // faster near the core
             let rate = hole.disc.z * TAU * period * pow(max(hole.shape.x / rho, 0.2), 1.5);
             let ga = gas(rel, rho, hh, -(pa - 0.5) * rate, t);
             let gb = gas(rel, rho, hh, -(pb - 0.5) * rate, t);
             let g = mix(gb, ga, wa);
             let dens = g.x * vertical * edge;
-            if dens < 0.01 {
+            // floor absorption so the disc occludes; emission still follows the spiral
+            let absorb = max(dens, 0.75 * edge * vertical);
+            if absorb < 0.01 {
                 continue;
             }
-            let hot = pow(1.0 - smoothstep(rs, 0.75 * radius, rho), 2.2);
+            let hot = pow(1.0 - smoothstep(rs, 0.75 * outer, rho), 2.2);
             let eyec = 1.0 - smoothstep(1.05 * hole.shape.x, 1.9 * hole.shape.x, rho);
             let lum = clamp(dens * (0.45 + 0.4 * hot) + 0.4 * eyec * eyec, 0.0, 1.0);
-            var col = mix(hole.rim.rgb, vec3<f32>(0.7, 0.14, 0.03), smoothstep(0.05, 0.3, lum));
+            var col = mix(hole.rim.rgb, hole.color.rgb * 0.55, smoothstep(0.05, 0.3, lum));
             col = mix(col, hole.color.rgb, smoothstep(0.25, 0.6, lum));
-            col = mix(col, vec3<f32>(1.0, 0.42, 0.08), smoothstep(0.55, 0.9, lum));
+            col = mix(col, hole.color.rgb * vec3<f32>(1.15, 1.05, 0.55) + vec3<f32>(0.12, 0.1, 0.04), smoothstep(0.55, 0.9, lum));
             col = mix(col, vec3<f32>(1.0, 0.78, 0.45), eyec * smoothstep(0.5, 1.0, lum));
             // the gas toward the plane burns hotter than its fringes above and below
             let glow = (0.02 + 1.3 * pow(g.x, 1.5) * (0.4 + 0.6 * hot) + 0.6 * eyec) * bright * (0.6 + 0.4 * vertical);
             var emitted = col * glow;
             emitted += vec3<f32>(1.0, 0.6, 0.25) * g.y * vertical * (0.5 + hot) * bright * 0.6;
             emitted *= 1.0 + 2.0 * flash;
-            let step_tr = exp(-dens * sigma * dt);
+            let step_tr = exp(-absorb * sigma * dt);
             light += emitted * tr * (1.0 - step_tr);
             tr *= step_tr;
             if tr < 0.02 {

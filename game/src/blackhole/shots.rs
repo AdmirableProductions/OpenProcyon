@@ -1,6 +1,7 @@
-//! Not retail: shells inside a hole's pull radius are drawn toward it and destroyed at the horizon.
+//! Not retail: shells inside a hole's reach are drawn toward it and destroyed at the horizon.
 //! Off unless the active look sets `black_holes.consume_shots` and the compare master (and the `black_holes` group) are on.
-//! A shell that reaches or would cross the horizon this tick is removed with no hit and no damage beyond the pit.
+//! Bending starts at `reach` (a share of the pull radius). A shell that reaches or would cross the horizon this tick is
+//! removed with no hit and no damage beyond the pit, even if it started outside `reach`.
 use bevy::prelude::*;
 
 use super::consume::{infall_accel, infall_dir, inward};
@@ -10,21 +11,28 @@ use crate::combat::Shell;
 use crate::look_flags::LookExtras;
 
 /// Not retail: tunables for pulling shells into a hole (`black_holes.consume_shots`). Acceleration is a share of the pull
-/// radius per second squared, the same units as `consume_wrecks`.
+/// radius per second squared, the same units as `consume_wrecks`. `reach` is the share of the pull radius where bending starts.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct ConsumeShots {
+    pub reach: f32,
     pub accel: f32,
     pub accel_core: f32,
     pub swirl: f32,
 }
 
 impl ConsumeShots {
-    pub const ACCEL: f32 = 0.4;
-    pub const ACCEL_CORE: f32 = 2.0;
+    pub const REACH: f32 = 0.35;
+    pub const ACCEL: f32 = 0.15;
+    pub const ACCEL_CORE: f32 = 0.8;
     pub const SWIRL: f32 = 0.45;
 
     pub fn defaults() -> Self {
-        Self { accel: Self::ACCEL, accel_core: Self::ACCEL_CORE, swirl: Self::SWIRL }
+        Self { reach: Self::REACH, accel: Self::ACCEL, accel_core: Self::ACCEL_CORE, swirl: Self::SWIRL }
+    }
+
+    /// World radius inside which a shot starts to curve. Zero means no bend (shots can still be swallowed at the kill horizon).
+    pub fn reach_radius(&self, pull: &Pull) -> f32 {
+        self.reach.max(0.0) * pull.radius
     }
 }
 
@@ -77,8 +85,9 @@ pub fn consume_shots(
             let hole = hole_tf.translation;
             let core = kill_share.map(|s| s * pull.radius).unwrap_or_else(|| pull.core());
             let distance = inward(hole, start).length();
-            if distance <= pull.radius {
-                let a = infall_accel(distance, pull.radius, core, settings.accel, settings.accel_core);
+            let reach = settings.reach_radius(pull);
+            if reach > 0.0 && distance <= reach {
+                let a = infall_accel(distance, reach, core, settings.accel, settings.accel_core);
                 vel += infall_dir(hole, start, settings.swirl) * a * dt;
             }
             let end = start + vel * dt;
@@ -111,5 +120,13 @@ mod tests {
         assert!(segment_enters_circle(Vec3::new(-20.0, 0.0, 20.0), Vec3::new(20.0, 0.0, 20.0), hole, 5.0).is_none());
         let inside = segment_enters_circle(Vec3::new(1.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0), hole, 5.0).unwrap();
         assert!((inside - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-4, "already inside, got {inside:?}");
+    }
+
+    #[test]
+    fn reach_is_a_share_of_the_pull_radius_and_zero_means_no_bend() {
+        let pull = Pull { magnitude: 9000.0, radius: 145.0 };
+        let shots = ConsumeShots::defaults();
+        assert!((shots.reach_radius(&pull) - 50.75).abs() < 1e-4);
+        assert_eq!(ConsumeShots { reach: 0.0, ..ConsumeShots::defaults() }.reach_radius(&pull), 0.0);
     }
 }

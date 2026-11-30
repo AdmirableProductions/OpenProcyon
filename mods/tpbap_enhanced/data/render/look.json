@@ -151,10 +151,10 @@
   },
   "black_holes": {
     "replace": true,
-    "horizon": 0.125,
+    "horizon": 0.10,
     "kill": true,
     "ring": 0.006,
-    "lensing": 0.08,
+    "lensing": 88.08,
     "disc": {
       "color": [
         1.0,
@@ -173,7 +173,7 @@
       0.45,
       0.1
     ],
-    "drop": 0.02,
+    "drop": 0.08,
     "volume": {
       "thickness": 0.09,
       "steps": 40
@@ -187,14 +187,19 @@
         0.03
       ]
     },
-    "consume_shots": true,
+    "consume_shots": {
+      "reach": 0.35,
+      "accel": 0.15,
+      "accel_core": 0.8,
+      "swirl": 0.45
+    },
     "consume_wrecks": {
       "accel": 0.08,
       "accel_core": 0.55,
       "swirl": 0.8,
       "stretch": 12,
       "thin": 0.04,
-      "vanish": 0.04
+      "vanish": 0.001
     }
   },
   "nebulae": {

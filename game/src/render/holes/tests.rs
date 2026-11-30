@@ -23,7 +23,12 @@ fn absent_without_the_key_and_the_horizon_is_the_kill_core_by_default() {
     assert!(parse(&json!({"kill": false})).unwrap().kill.is_none());
     let shots = parse(&json!({"consume_shots": true})).unwrap().consume_shots.unwrap();
     assert_eq!(shots, crate::blackhole::ConsumeShots::defaults());
+    assert_eq!(shots.reach, crate::blackhole::ConsumeShots::REACH);
     assert!(parse(&json!({"consume_shots": false})).unwrap().consume_shots.is_none());
+    let tuned = parse(&json!({"consume_shots": {"reach": 0.2, "accel": 0.1, "accel_core": 0.5, "swirl": 0.3}})).unwrap().consume_shots.unwrap();
+    assert_eq!(tuned, crate::blackhole::ConsumeShots { reach: 0.2, accel: 0.1, accel_core: 0.5, swirl: 0.3 });
+    assert_eq!(parse(&json!({"consume_shots": {"reach": 2.0}})).unwrap().consume_shots.unwrap().reach, 1.0);
+    assert_eq!(parse(&json!({"consume_shots": {"reach": -1}})).unwrap().consume_shots.unwrap().reach, 0.0);
     assert!(b.disc.inner > b.horizon && b.disc.outer > b.disc.inner && b.disc.outer <= 1.0);
 }
 

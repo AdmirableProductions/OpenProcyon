@@ -196,7 +196,7 @@
       ]
     },
     "consume_shots": {
-      "reach": 0.8,
+      "reach": 0.3,
       "accel": 0.15,
       "accel_core": 0.8,
       "swirl": 0.45

@@ -118,10 +118,31 @@ pub struct Grapple {
     length: f32,
     /// Per end (grappler, target): the hull axis the other ship lay along when the hook bit, pointing toward it.
     sides: [Vec3; 2],
+    /// Not retail: the grip point (grappler's ship frame) when an arm holds on instead of a harpoon (`arms.rs`).
+    arm: Option<Vec3>,
 }
 impl Grapple {
     fn new(grappler: Entity, target: Entity, flight: f32) -> Self {
-        Grapple { grappler, target, flight, span: 0.0, length: 0.0, sides: [Vec3::ZERO; 2] }
+        Grapple { grappler, target, flight, span: 0.0, length: 0.0, sides: [Vec3::ZERO; 2], arm: None }
+    }
+    /// Not retail: an arm's grip (`arms.rs`): a grapple from the grip point `at` (ship frame) whose `flight` is the arm closing. It
+    /// holds, pulls, snaps and lets go like a harpoon's and counts toward no harpoon limit.
+    pub fn arm_grip(grappler: Entity, target: Entity, flight: f32, at: Vec3) -> Self {
+        Grapple { arm: Some(at), ..Grapple::new(grappler, target, flight) }
+    }
+    pub fn grappler(&self) -> Entity {
+        self.grappler
+    }
+    pub fn target(&self) -> Entity {
+        self.target
+    }
+    /// The grip point of an arm's grip; none for a harpoon.
+    pub fn arm(&self) -> Option<Vec3> {
+        self.arm
+    }
+    /// The hook (or the arm) has bitten.
+    pub fn bitten(&self) -> bool {
+        self.flight <= 0.0
     }
 }
 

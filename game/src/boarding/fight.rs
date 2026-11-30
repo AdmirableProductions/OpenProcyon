@@ -73,7 +73,9 @@ impl Boarders<'_, '_> {
     /// The ship has a harpoon (a live gun section) and fewer live grapples (flying or bitten) than its limit.
     pub fn can_grapple(&self, e: Entity) -> bool {
         self.ships.get(e).is_ok_and(|(s, h, guns)| {
-            !h.destroyed && has_harpoon(&self.lib, s, h, guns) && self.grapples.iter().filter(|(_, g)| g.grappler == e).count() < grapple_limit(&self.lib, s, h, guns)
+            !h.destroyed
+                && has_harpoon(&self.lib, s, h, guns)
+                && self.grapples.iter().filter(|(_, g)| g.grappler == e && g.arm.is_none()).count() < grapple_limit(&self.lib, s, h, guns)
         })
     }
     pub fn grappling(&self, grappler: Entity, target: Entity) -> bool {

@@ -320,6 +320,9 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Custom missions a mod adds, and the Single Player > Custom Missions page | a mod's `maps/<id>/mission.json` + `media.json` (the button is always there) | control | `game/src/campaign.rs`, `game/src/menu.rs`, `game/src/classic/menu.rs` |
 | Debug launch options `--fire-rule`, `--start-at` | the command line | control | `game/src/campaign.rs` |
 | Developer console | always (`~` or F12; in a release build Display Options > Developer Console or `--console`) | control (it runs rule actions) | `game/src/rules/console.rs`, `game/src/bindings.rs`, `game/src/menu/settings.rs` |
+| Black holes that draw in wrecks and bend shots (`black_holes.consume_wrecks`, `consume_shots`) | `data/render/look.json` | presentation (wrecks), simulation (shots end at the horizon) | `game/src/blackhole/consume.rs`, `game/src/blackhole/shots.rs` |
+| Energy nets strung over the sails of one mast, moving off a destroyed mast (`nets.mast`, off by default) | `data/render/look.json` | simulation (which sails a net slows) | `game/src/combat/shells.rs`, `game/src/look_flags.rs` |
+| Pirate arms that grab for boarding and saws that cut (the bundled `pirate_grapple` mod, off by default) | `data/arms.json` | simulation | `game/src/arms.rs`, `game/src/boarding.rs`, `game/src/render/rigs.rs` |
 | Game-speed buttons | `data/hud/speed.json` (the bundled `game-speed` mod, on by default) | control | `game/src/panels.rs`, `game/src/classic/panels.rs` |
 | Pause key | always | control | `game/src/view.rs` |
 | Replace a retail texture by name (`textures/<name>.png` swapped into every model that uses it) | `textures/<name>.png` in a mod | presentation | `game/src/retail_tex.rs`, `game/src/modding.rs` |
@@ -844,6 +847,32 @@ tick is read at launch, so restart after changing it. A `--mod` folder is on for
 | `materials` | the generic block for any other kind of restyled material: `rules` (`[{match: [...], shader, params, params2, roughness, metallic, reflectance, opaque, shadows}]`): a glTF material whose name contains one of `match` (not listed in `skip`; first rule wins; any retail material, textured or not, not sails or surfaces, which a rule claims first) gets the rule's `shader` (a path in the mod, e.g. `shaders/hull.wesl`; a rule whose file is missing stays off with a warning). `params` and `params2` are four numbers each for the shader (missing ones 0); `roughness`, `metallic` and `reflectance` override the retail StandardMaterial's (unset = retail); `opaque` makes it solid; `shadows` (default true) lets it cast shadows. One material per retail material, rule and ship, so a ship's meshes still batch. A cloaking ship's meshes wear their retail material while faded |
 | `compare` | Not retail, optional. No object, and nothing here runs. `master` is one key. Off, every group is forced off and the base drawing is back without a restart. On, each group follows its own key. `groups` is a list of `{id, key, blocks}`: `blocks` names profile keys (`sails`, `engines`, `wakes`, and the rest). `sail_energy`, `sail_billow` and `sail_furl` all name `sails` but only change that part (glow and `params`, billow and the sail clock, furl). `camera` also owns ambient fill, image-based sky light and colour fringing. `fx` owns `fx_gain`, `shell_gain` and `lit_smoke`. Keys are the control screen's names (`F1`, `Page_Up`) and are not added to that screen; a key the player has bound does nothing here. They apply during a battle, not while the console or a cinematic has the keyboard. The rest of the profile is still read at launch |
 | `bursts` | particles thrown when a retail effect starts whose name contains a rule's `match` (`effects`, first match wins): parts `flash`, `sparks`, `embers`, `fireball`, `ring` (flat shockwave), `smoke`, `splinters`, `fibers`, each `{count, color, size, seconds, speed, spread (degrees about the effect's forward; a muzzle's is its shot's), drag, rise}`; `every` (seconds between throws while the effect emits, e.g. fires), `flame` (`{width, height, brightness}`; width and height in world units): replaces the retail drawing with a continuous, animated flame anchored to the effect, scales with its emission rate, raises the rule's smoke origin above the base, and extinguishes the flame and its light when emission stops. Omit `flame` to keep the retail drawing. `shake` (camera jolt). `scorch` (a part: glow where a shell scars a hull), `motes` (a part: `count` specks of dust within `speed` units of the camera; omit or `null` to draw none). Glows draw with `shaders/burst.wesl`; smoke, splinters and fibers use the alpha-blended `shaders/smoke.wesl` batch. For an effect rule with `surface_debris: true`, `impact_materials` (`[{match: ["Wood", "Reinforced"], splinters: {...}, smoke: {...}}, …]`) replaces just the rule's sparks, embers, smoke, splinters and fibers when a shell supplies a matching ship/base section material. Matching is case-insensitive and exact on the combat material key (`Wood`, `Reinforced`, `Iron`, `Cloth`, etc.); first match wins. A match also hides the retail impact sprite rather than layering it over the profile's flash. The rule's flash and other non-debris parts stay; impacts with no matching material keep the original effect and rule |
+
+### Pirate arms and saws (`data/arms.json`, Not retail)
+A mod that ships `data/arms.json` (the bundled `pirate_grapple` mod, unticked by default) gives ships arms that grab and saws
+that cut (`game/src/arms.rs`; nothing runs without the file). The file is `{"grab": {...}, "saw": {...}, "ships": {"<ship class
+or model scene>": {"arms": [[x, y, z], ...], "saws": [...], "mirror": true, "grab": {...}, "saw": {...}}}}`: points are in the
+ship-model frame (x starboard, y bow, z up) and get a port twin (x negated) unless `mirror` is false; a ship's `grab` / `saw`
+override the top-level ones key by key, and those override the engine defaults below.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `grab.reach` | 5 | gap (units) from a grip point to the other hull's nearest section box at which the arm takes hold |
+| `grab.time` | 0.5 | seconds from the grab to the hold (the grapple's flight) |
+| `grab.hold` | 25 | seconds a grip lasts when no boarding starts on the pair (0 = until it snaps or is cancelled) |
+| `grab.cooldown` | 10 | seconds after any grip ends before the arm grabs again |
+| `grab.max_speed` | 8 | largest relative speed (units/s) at which an arm takes hold |
+| `grab.player` | true | ships a person commands grab on their own too (boarding still waits for their Board order) |
+| `saw.dps` | 8 | damage per second per saw, dealt in bites as ram damage (difficulty-scaled, on the section nearest the saw) |
+| `saw.bite` | 0.5 | seconds between bites (at least 0.05; damage counts in whole points, so keep `dps * bite` at 1 or more) |
+| `saw.reach` | 2 | gap from the saw's point to a hostile hull that counts as contact |
+
+A grip is a grapple (`boarding::Grapple::arm_grip`): it pulls, snaps, is let go and lets the ship board exactly like a
+harpoon's, so a computer captain boards a held ship by its usual roll and a player by the Board order; it uses up no harpoon,
+and its line is drawn from the grip point. Only hostile, boardable, live ships are grabbed (the captain's target first, else the
+nearest), one at a time; saws cut any hostile hull in reach. Arms and saws stop with the ship's section nearest them, and on
+hold fire. The `rigs` render block reads what they do (`arms::Cue`): a holding arm reaches out and shuts its claw, a cutting saw
+spins at its fastest. Deterministic (no dice), so lockstep games stay in step when every player runs the mod.
 
 ### HD skies (`tools/bake_sky.py`)
 `python -m tools.bake_sky [--size 2048] [--jobs N] [--split-stars] [skybox_07 ...]` rebakes each imported battle sky as a high-resolution cube map

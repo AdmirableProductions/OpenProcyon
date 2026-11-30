@@ -43,7 +43,8 @@ pub(super) fn ropes(
         if g.flight > 0.0 || !shown(g.grappler, g.target) {
             continue;
         }
-        let from = harpoons(&lib, ship, health, guns).next().map_or(tf.translation, |(m, _)| tf.transform_point(m.pos));
+        let harpoon = || harpoons(&lib, ship, health, guns).next().map_or(tf.translation, |(m, _)| tf.transform_point(m.pos));
+        let from = g.arm.map_or_else(harpoon, |p| tf.transform_point(p));
         let to = tb.into_iter().flat_map(|b| &b.points).map(|p| ttf.transform_point(*p)).nearest_to(from, |a| *a).unwrap_or(ttf.translation);
         out.0.push((from, to, (g.length - tf.translation.distance(ttf.translation)).max(0.0)));
     }

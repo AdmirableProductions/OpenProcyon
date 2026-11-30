@@ -693,7 +693,7 @@ fn section_intact(hp: Option<&[f32]>, i: usize) -> bool {
 }
 
 /// Vertices the net is strung over. The default (retail) path uses the single cloth section whose box centre is
-/// nearest the hit, including a sail that is already destroyed. `by_mast` (Not retail) groups sails by mast and
+/// nearest the hit, including a sail that is already destroyed. Not retail: `by_mast` groups sails by mast and
 /// moves the net off a destroyed mast onto the nearest intact one. Empty when no cloth section qualifies.
 fn net_sail_vertices(class: &crate::data::Class, tf: &Transform, hit: usize, local: Vec3, hp: Option<&[f32]>, by_mast: bool) -> Vec<Vec3> {
     if by_mast { net_sail_vertices_by_mast(class, hit, local, hp) } else { net_sail_vertices_retail(class, tf, local) }

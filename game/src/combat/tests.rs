@@ -1101,8 +1101,8 @@ fn engine_exhaust_needs_motion_not_just_an_order() {
     assert!(app.world().get::<fx::Fx>(fx).unwrap().emitting);
 }
 
-/// Side-facing point-defence lancers face away from the keel: they hang upside down (rolled about the bow axis) and used to
-/// face inward.
+/// Side-facing point-defence lancers face away from the keel: they hang upside down (pitched over, `data::mount_rotation`) and
+/// used to face inward.
 #[test]
 #[ignore = "needs imported assets"]
 fn side_point_defence_faces_outward() {
@@ -1115,6 +1115,25 @@ fn side_point_defence_faces_outward() {
             assert!((m.rot * Vec3::NEG_Z).x * m.pos.x > 0.0, "{ship}: {} at x {} faces {:?}", m.gun, m.pos.x, m.rot * Vec3::NEG_Z);
         }
         assert!(side_lancers >= 2, "{ship}");
+    }
+}
+
+/// Inverted lancers named for the stern face aft and those at the bow face forward (#706: the Procyon Man-O-War's rear heavy
+/// lancer covers only the half behind the ship in retail).
+#[test]
+#[ignore = "needs imported assets"]
+fn inverted_lancers_face_the_end_they_sit_at() {
+    let (guns, _) = load_weapons(assets_dir());
+    for (ship, gun, aft) in [
+        ("Ship_Procyon_ManOWar", "Gun_Lancer_Heavy", true),
+        ("Ship_Navy_FastFrigate", "Gun_Lancer_PD_Light", true),
+        ("Ship_Navy_Heavy_Escort", "Gun_Lancer_PD_Light", true),
+        ("Ship_Navy_ManOWar", "Gun_Lancer_PD_Light", false),
+    ] {
+        let class = load_class(assets_dir(), ship, &guns);
+        let m = class.mounts.iter().filter(|m| m.gun == gun && m.pos.x.abs() < 0.1).find(|m| (m.pos.z > 0.0) == aft).unwrap_or_else(|| panic!("{ship}: no {gun}"));
+        let facing = (m.rot * Vec3::NEG_Z).z;
+        assert!(if aft { facing > 0.9 } else { facing < -0.9 }, "{ship}: {gun} at {} faces {:?}", m.pos, m.rot * Vec3::NEG_Z);
     }
 }
 

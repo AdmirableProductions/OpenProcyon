@@ -377,10 +377,13 @@ pub(super) fn point(v: [f64; 3]) -> Vec3 {
     conv(v[0] as f32, v[1] as f32, v[2] as f32)
 }
 
-/// A `rot` triple of a gun (or a crew node) as the node's rotation; preserves the rolled frame of inverted mounts.
+/// A `rot` triple of a gun (or a crew node) as the node's rotation. The triple is the mesh scene node's (yaw, pitch, roll), built
+/// like every other scene node's (`clips.rs` `Clip::pose`): yaw about up, then pitch about starboard, then roll about forward. An
+/// inverted mount hangs under the hull with a pitch of 180 degrees, which also turns it end for end: the Procyon Man-O-War's
+/// `Rear_HeavyLancer` (yaw 0, pitch 180) covers the half behind the ship, as in retail (#706).
 pub(crate) fn mount_rotation(rot: [f64; 3]) -> Quat {
     let r = rot.map(|v| v as f32);
-    Quat::from_rotation_z(-r[1]) * Quat::from_rotation_y(r[0]) * Quat::from_rotation_x(r[2])
+    Quat::from_rotation_y(r[0]) * Quat::from_rotation_x(r[1]) * Quat::from_rotation_z(-r[2])
 }
 
 fn optional_point(v: Option<&Vec<f64>>) -> Vec3 {
@@ -607,6 +610,22 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn mount_rot_is_yaw_pitch_roll_and_an_inverted_mount_turns_end_for_end() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let faces = |rot: [f64; 3]| mount_rotation(rot) * Vec3::NEG_Z;
+        assert!(faces([0.0, 0.0, 0.0]).abs_diff_eq(Vec3::NEG_Z, 1e-5), "no rotation: forward");
+        assert!(faces([0.0, -PI, 0.0]).abs_diff_eq(Vec3::Z, 1e-5), "pitched over (inverted, yaw 0): aft");
+        assert!(faces([-PI, -PI, 0.0]).abs_diff_eq(Vec3::NEG_Z, 1e-5), "inverted with yaw 180: forward");
+        assert!(faces([FRAC_PI_2, -PI, 0.0]).abs_diff_eq(Vec3::X, 1e-5), "inverted starboard mount faces starboard");
+        assert!(faces([-FRAC_PI_2, -PI, 0.0]).abs_diff_eq(Vec3::NEG_X, 1e-5), "inverted port mount faces port");
+        assert!((mount_rotation([0.0, -PI, 0.0]) * Vec3::Y).abs_diff_eq(Vec3::NEG_Y, 1e-5), "and hangs upside down");
+        // the same order as an animated scene node's rest angles
+        let [y, p, r] = [0.3f32, -0.2, 0.1];
+        let pose = Quat::from_rotation_y(y) * Quat::from_rotation_x(p) * Quat::from_rotation_z(-r);
+        assert!(mount_rotation([0.3, -0.2, 0.1]).angle_between(pose) < 1e-5);
+    }
 
     struct Fixture(std::path::PathBuf);
     impl Fixture {

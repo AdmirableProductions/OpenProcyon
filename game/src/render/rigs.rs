@@ -500,6 +500,7 @@ fn drive(
     table: crate::alliance::Hostility,
     ships: Query<(Entity, &Ship, &GlobalTransform, Option<&crate::combat::Health>)>,
     mut joints: Query<(&mut Transform, &mut Joint)>,
+    cues: Query<&crate::arms::Cue>,
 ) {
     let (Some(rigs), Some(lib)) = (&look.rigs, lib) else { return };
     if joints.is_empty() {
@@ -518,17 +519,27 @@ fn drive(
         }
         let Some(part) = lib.classes.get(ship.class).and_then(|c| rigs.of(c)).and_then(|p| p.get(j.def)) else { continue };
         let c = near.get(&j.ship).copied().unwrap_or_default();
-        let side = if j.starboard { c[0] } else { c[1] };
+        // A gameplay arm's grip (`arms.rs`) reaches all the way and shuts the claw; a saw at work spins at its fastest.
+        let cue = cues.get(j.ship).ok().copied().unwrap_or_default();
+        let grip = cue.grip[usize::from(!j.starboard)];
+        let side = if grip {
+            1.0
+        } else if j.starboard {
+            c[0]
+        } else {
+            c[1]
+        };
+        let close = if cue.saw { 1.0 } else { c[2] };
         let cycle = |period: f32| bevy::math::ops::sin(std::f32::consts::TAU * t / period + part.phase + j.phase);
         j.angle = match (part.kind, on) {
-            (Kind::Saw, true) => (j.angle + std::f32::consts::TAU * part.spin * rigs.speed * (1.0 + part.boost * c[2]) * dt).rem_euclid(std::f32::consts::TAU),
+            (Kind::Saw, true) => (j.angle + std::f32::consts::TAU * part.spin * rigs.speed * (1.0 + part.boost * close) * dt).rem_euclid(std::f32::consts::TAU),
             (Kind::Saw, false) => {
                 let a = (j.angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
                 a * (1.0 - ease)
             }
             (Kind::Arm, true) => j.angle + ((part.swing * rigs.sway * cycle(part.period) + part.reach * side).to_radians() - j.angle) * ease,
             (Kind::Claw, true) => {
-                let open = 0.5 + 0.5 * cycle(part.period / (1.0 + 2.0 * side));
+                let open = if grip { 0.0 } else { 0.5 + 0.5 * cycle(part.period / (1.0 + 2.0 * side)) };
                 j.angle + ((part.swing * rigs.sway * open).to_radians() - j.angle) * ease
             }
             (_, false) => j.angle * (1.0 - ease),

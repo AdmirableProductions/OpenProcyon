@@ -2,6 +2,7 @@
 //! Everything marked PROVISIONAL is a stand-in, not measured original behaviour (see AGENTS.md, rule 5).
 
 pub mod alliance;
+pub mod arms;
 pub mod audio;
 pub mod authoring;
 pub mod battle;
@@ -240,7 +241,7 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             options_menu::plugin,
             starmap::plugin,
         ))
-        .add_plugins((alliance::plugin, lifeboats::plugin, dragons::plugin, cloak::plugin, decals::plugin, stats::plugin, crew_arms::plugin))
+        .add_plugins((alliance::plugin, arms::plugin, lifeboats::plugin, dragons::plugin, cloak::plugin, decals::plugin, stats::plugin, crew_arms::plugin))
         .add_plugins((sail_sides::plugin, sail_fade::plugin))
         // The presentation (docs/development.md "Layers"): views live outside this library, so shared code cannot reach into them.
         .add_plugins(view)

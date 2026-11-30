@@ -205,8 +205,9 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
                 * smoothstep(inner, inner + max((outer - inner) * fade, 1.0 / sh), rho);
             // faster near the core
             let rate = hole.disc.z * TAU * period * pow(max(hole.shape.x / rho, 0.2), 1.5);
-            let ga = gas(rel, rho, hh, -(pa - 0.5) * rate, t);
-            let gb = gas(rel, rho, hh, -(pb - 0.5) * rate, t);
+            // positive spin: clockwise from above (same as the retail vortex and the pull)
+            let ga = gas(rel, rho, hh, (pa - 0.5) * rate, t);
+            let gb = gas(rel, rho, hh, (pb - 0.5) * rate, t);
             let g = mix(gb, ga, wa);
             let dens = g.x * vertical * edge;
             let absorb = mix(dens, max(dens, 0.75 * edge * vertical), opacity);
@@ -251,6 +252,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
         let u = pow(h1, 0.55);
         let rho_m = mix(inner_m, outer_m, u);
         let kepler = pow(max(hole.shape.x / rho_m, 0.2), 1.5);
+        // decreasing ang is clockwise from above (a point at +X moves toward -Z), same as the gas
         let ang = h2 * TAU - hole.disc.z * TAU * frame.clock.y * kepler;
         let pos = c + vec3<f32>(cos(ang) * rho_m, (h3 - 0.5) * hole.funnel.z * 0.55, sin(ang) * rho_m);
         let op = pos - eye;

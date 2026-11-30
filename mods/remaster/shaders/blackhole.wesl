@@ -76,9 +76,9 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let hot = pow(1.0 - smoothstep(pit, 0.75 * radius, rho), 2.2);
     let eye = 1.0 - smoothstep(1.05 * lip, 1.9 * lip, rho);
 
-    // gas looked up along log spirals turning clockwise seen from above, sliding inward: water running into the core
+    // gas looked up along log spirals turning clockwise seen from above (positive spin: same as the retail vortex and the pull)
     let turn = hole.disc.z * t * 6.2831853;
-    let theta = atan2(-rel.z, rel.x) + turn;
+    let theta = atan2(-rel.z, rel.x) - turn;
     let lr = log(max(rho, 1.0) / max(radius, 1.0));
     let w = spiral(2.0 * (theta - 2.0 * lr), 0.9, lr * 0.7 + t * 0.03 + 1.3, vec2<f32>(4.0)).g - 0.5;
     let wound = theta - 1.9 * lr + w * 1.4;

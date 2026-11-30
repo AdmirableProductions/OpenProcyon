@@ -11,6 +11,7 @@
 //! - `lights.rs`: point lights the profile puts on effects (flashes fade, fires and engines flicker);
 //! - `materials.rs`: brighter additive effects and shells for the bloom, smoke lit by the scene, shadow rules for effects;
 //! - `deckhands.rs`: crews on the decks, figures posed on the GPU from baked moves (`shaders/deckhands.wesl`, `data/render/deckhand.json`);
+//! - `rigs.rs`: arms, claws and saws of retail models cut loose and moved (`rigs`): sway, reach toward a close enemy, spin;
 //! - `sails.rs`: sail materials with a shader (`shaders/sail.wesl`) and cloth that bellies out with the ship's speed;
 //! - `trails.rs`: engine plumes (`shaders/plume.wesl`) and wakes drawn as crossed ribbons (`shaders/wake.wesl`);
 //! - `tracers.rs`: streaks of light behind shells in flight (`shaders/tracer.wesl`);
@@ -53,6 +54,7 @@ mod materials;
 mod nebulae;
 mod reload;
 mod replace;
+mod rigs;
 mod rules;
 pub(crate) mod sails;
 mod sky;
@@ -125,6 +127,8 @@ pub struct Look {
     pub sails: Option<sails::Sails>,
     /// Crews on the decks of ships whose model marks their places (`Crew_*` nodes); none = empty decks, as classic.
     pub deckhands: Option<deckhands::Deckhands>,
+    /// Not retail: moving parts cut out of rigid retail models (the pirates' arms, claws and saws, `rigs`); none = as modelled.
+    pub rigs: Option<rigs::Rigs>,
     pub flags: crate::flag::Cloth,
     pub engines: Option<trails::Engines>,
     pub wakes: Option<trails::Wakes>,
@@ -211,6 +215,7 @@ impl Look {
             lights: lights::parse(&v["lights"]),
             sails: sails::parse(&v["sails"]),
             deckhands: deckhands::parse(&v["deckhands"]),
+            rigs: rigs::parse(&v["rigs"]),
             engines: trails::parse_engines(&v["engines"]),
             wakes: trails::parse_wakes(&v["wakes"]),
             tracers: tracers::parse(&v["tracers"]),
@@ -350,6 +355,7 @@ pub fn plugin(app: &mut App) {
     materials::plugin(app);
     sails::plugin(app, &look);
     deckhands::plugin(app, &look);
+    rigs::plugin(app, &look);
     trails::plugin(app, &look);
     tracers::plugin(app, &look);
     beams::plugin(app, &look);

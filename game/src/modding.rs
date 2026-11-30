@@ -1357,7 +1357,7 @@ mod tests {
         assert_eq!(look["black_holes"]["disc"]["detail"], serde_json::json!(1.8));
         assert_eq!(look["black_holes"]["disc"]["spin"], serde_json::json!(0.50));
         assert_eq!(look["black_holes"]["disc"]["particles"], serde_json::json!({"count": 56, "size": 0.003, "brightness": 0.05}));
-        assert_eq!(look["black_holes"]["consume_shots"], serde_json::json!({"reach": 0.8, "accel": 0.15, "accel_core": 0.8, "swirl": 0.45}));
+        assert_eq!(look["black_holes"]["consume_shots"], serde_json::json!({"reach": 0.3, "accel": 0.15, "accel_core": 0.8, "swirl": 0.45}));
         assert_eq!(look["reload"], serde_json::json!("L"));
         assert_eq!(look["black_holes"]["consume_wrecks"]["stretch"], serde_json::json!(12));
         assert_eq!(look["black_holes"]["consume_wrecks"]["vanish"], serde_json::json!(0.001));

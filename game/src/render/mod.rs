@@ -332,6 +332,7 @@ fn sync_look_extras(
         consume_wrecks: consume_wrecks.is_some(),
         consume_shots: consume_shots.is_some(),
         kill: look.black_holes.as_ref().and_then(|b| b.kill.map(|k| k.share(b.horizon))),
+        drop: look.black_holes.as_ref().map(|b| b.drop).unwrap_or(0.0),
         black_holes: compare::shown(compare.as_deref(), "black_holes"),
         master: compare.as_deref().map(|c| c.master_on()).unwrap_or(true),
     };
@@ -371,6 +372,7 @@ pub fn plugin(app: &mut App) {
             consume_wrecks: look.black_holes.as_ref().and_then(|b| b.consume_wrecks).is_some(),
             consume_shots: look.black_holes.as_ref().and_then(|b| b.consume_shots).is_some(),
             kill: look.black_holes.as_ref().and_then(|b| b.kill.map(|k| k.share(b.horizon))),
+            drop: look.black_holes.as_ref().map(|b| b.drop).unwrap_or(0.0),
             black_holes: true,
             master: true,
         })

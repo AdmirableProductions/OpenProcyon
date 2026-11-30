@@ -15,6 +15,8 @@ pub struct LookExtras {
     pub consume_shots: bool,
     /// Not retail: live-ship kill radius as a share of the pull radius. `None` uses retail `Pull::core()`.
     pub kill: Option<f32>,
+    /// Not retail: `black_holes.drop`, how far under the ship plane the hole and disc sit, a share of the pull radius.
+    pub drop: f32,
     /// The `black_holes` compare group is on. `true` when the profile has no compare object.
     pub black_holes: bool,
     /// The look's compare master is on. `true` when the profile has no compare object.
@@ -23,7 +25,7 @@ pub struct LookExtras {
 
 impl Default for LookExtras {
     fn default() -> Self {
-        Self { mast_nets: false, consume_wrecks: false, consume_shots: false, kill: None, black_holes: true, master: true }
+        Self { mast_nets: false, consume_wrecks: false, consume_shots: false, kill: None, drop: 0.0, black_holes: true, master: true }
     }
 }
 

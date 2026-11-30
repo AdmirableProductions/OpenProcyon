@@ -24,9 +24,9 @@ struct Hole {
     disc: vec4<f32>,
     // rgb: the hot colour
     color: vec4<f32>,
-    // x: swallow flash 0..1, y: glow
+    // x: swallow flash 0..1, y: glow, z: volume.opacity 0..1
     params: vec4<f32>,
-    // x: the box's half height (world units), y: ray steps, z: the gas's half thickness at the rim
+    // x: the box's half height (world units), y: ray steps, z: the gas's half thickness at the rim, w: drop (world units under the ship plane)
     funnel: vec4<f32>,
     // rgb: the outer gas
     rim: vec4<f32>,
@@ -111,8 +111,8 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
         }
     }
 
-    // the scene: the march ends at the nearest hull or island (the depth prepass). Water in the disc
-    // plane is ignored, so it cannot cancel the solid ball and leave the pit see-through.
+    // the scene: the march ends at the nearest hull or island (the depth prepass). Water at the ship
+    // plane is ignored so it cannot cancel the solid ball, and the lowered disc stays visible under it.
     @if(DEPTH_PREPASS)
     {
         let sdp = prepass_utils::prepass_depth(in.position, 0u);
@@ -123,10 +123,11 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
             let world = clip_w.xyz / max(clip_w.w, 1e-6);
             let t_scene = dot(world - eye, dir);
             let rel_s = world - c;
-            let disc_h = max(hole.funnel.z, 1.0);
-            let in_disc_plane = length(vec2<f32>(rel_s.x, rel_s.z)) <= max(hole.disc.y, rs) * 1.05
-                && abs(rel_s.y) <= disc_h * 1.5;
-            if t_scene < t1 && !in_disc_plane {
+            // the water sits at the ship plane (centre + drop), not in the lowered disc
+            let water_y = c.y + hole.funnel.w;
+            let in_water = length(vec2<f32>(rel_s.x, rel_s.z)) <= max(hole.disc.y, rs) * 1.05
+                && abs(world.y - water_y) <= 2.0;
+            if t_scene < t1 && !in_water {
                 t1 = t_scene;
                 ball = false;
             }
@@ -156,8 +157,9 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
         let pa = fract(t / period);
         let pb = fract(t / period + 0.5);
         let wa = 1.0 - abs(2.0 * pa - 1.0);
-        // optical depth across the disc slab, so the gas hides what sits behind it
-        let sigma = 6.0 / max(hole.funnel.z, 1.0);
+        // opacity 0: the earlier thin disc; 1: a denser veil that hides what sits behind the gas
+        let opacity = saturate(hole.params.z);
+        let sigma = mix(9.0 / radius, 6.0 / max(hole.funnel.z, 1.0), opacity);
         for (var i = 0; i < 96; i = i + 1) {
             if f32(i) >= steps {
                 break;
@@ -187,8 +189,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
             let gb = gas(rel, rho, hh, -(pb - 0.5) * rate, t);
             let g = mix(gb, ga, wa);
             let dens = g.x * vertical * edge;
-            // floor absorption so the disc occludes; emission still follows the spiral
-            let absorb = max(dens, 0.75 * edge * vertical);
+            let absorb = mix(dens, max(dens, 0.75 * edge * vertical), opacity);
             if absorb < 0.01 {
                 continue;
             }

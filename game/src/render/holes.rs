@@ -64,6 +64,8 @@ pub struct BlackHoles {
     pub rim: Vec3,
     /// The hole as a ray-marched volume instead of a flat disc: (thickness of the gas at the rim as a share of the radius, ray steps).
     pub volume: Option<(f32, f32)>,
+    /// Not retail: `volume.opacity`, 0 (default) is the thin earlier disc, 1 is a denser veil that hides what sits behind the gas.
+    pub opacity: f32,
     /// Not retail: draw destroyed hulls inside the pull radius into the hole. Off unless set (`consume_wrecks`).
     pub consume_wrecks: Option<ConsumeWrecks>,
     /// Not retail: live-ship kill radius. Off (retail `Pull::core()`) unless set (`kill`).
@@ -175,7 +177,8 @@ pub fn parse(v: &Value) -> Option<BlackHoles> {
             depth: num(&v["funnel"]["depth"], 0.0).clamp(0.0, 3.0),
             throat: num(&v["funnel"]["throat"], 0.06).clamp(0.01, 0.5),
             rim: rgb(&v["funnel"]["rim"]).unwrap_or(Vec3::new(0.3, 0.18, 0.65)).max(Vec3::ZERO),
-            volume: v["volume"].is_object().then(|| (num(&v["volume"]["thickness"], 0.14).clamp(0.02, 0.5), num(&v["volume"]["steps"], 32.0).clamp(8.0, 96.0))),
+            volume: v["volume"].is_object().then(|| (num(&v["volume"]["thickness"], 0.14).clamp(0.005, 0.5), num(&v["volume"]["steps"], 32.0).clamp(8.0, 96.0))),
+            opacity: num(&v["volume"]["opacity"], 0.0).clamp(0.0, 1.0),
             consume_wrecks: parse_consume(&v["consume_wrecks"]),
             kill: parse_kill(&v["kill"]),
             consume_shots: parse_shots(&v["consume_shots"]),
@@ -207,6 +210,7 @@ fn parse_shots(v: &Value) -> Option<crate::blackhole::ConsumeShots> {
         accel: num(&v["accel"], crate::blackhole::ConsumeShots::ACCEL).clamp(0.0, 16.0),
         accel_core: num(&v["accel_core"], crate::blackhole::ConsumeShots::ACCEL_CORE).clamp(0.0, 32.0),
         swirl: num(&v["swirl"], crate::blackhole::ConsumeShots::SWIRL).clamp(0.0, 4.0),
+        band: num(&v["band"], crate::blackhole::ConsumeShots::BAND).clamp(0.0, 1.0),
     })
 }
 
@@ -315,9 +319,6 @@ impl BlackHoles {
 
     /// Where the hole's bent sky and shadow are centred: down at the bottom of the whirlpool's throat (the hole itself when flat).
     pub fn singularity(&self, centre: Vec3, pull: &Pull) -> Vec3 {
-        if self.depth <= 0.0 {
-            return centre;
-        }
         centre - Vec3::Y * ((self.depth + self.drop) * pull.radius)
     }
 
@@ -566,9 +567,17 @@ pub type HoleVolumeMaterial = ExtendedMaterial<StandardMaterial, HoleVolumeGas>;
 impl BlackHoles {
     fn volume_uniform(&self, centre: Vec3, pull: &Pull, flash: f32) -> HoleUniform {
         let (thickness, steps) = self.volume.unwrap_or((0.14, 32.0));
-        let mut u = self.uniform(centre, pull, flash);
-        u.funnel = Vec4::new(box_half_height(thickness, pull), steps, thickness * pull.radius, 0.0);
+        let drop = self.drop * pull.radius;
+        let mut u = self.uniform(centre - Vec3::Y * drop, pull, flash);
+        u.funnel = Vec4::new(box_half_height(thickness, pull), steps, thickness * pull.radius, drop);
+        u.params.z = self.opacity;
         u
+    }
+
+    fn volume_box_transform(&self, pull: &Pull) -> Transform {
+        let (thickness, _) = self.volume.unwrap_or((0.14, 32.0));
+        let size = Vec3::new(2.0 * pull.radius, 2.0 * box_half_height(thickness, pull), 2.0 * pull.radius) * 1.02;
+        Transform { translation: Vec3::new(0.0, -self.drop * pull.radius, 0.0), scale: size, ..Default::default() }
     }
 }
 
@@ -587,19 +596,20 @@ fn spawn_volumes(
     mut materials: ResMut<Assets<HoleVolumeMaterial>>,
 ) {
     let (Some(b), Some(noise)) = (&look.black_holes, noise) else { return };
-    let Some((thickness, _)) = b.volume else { return };
+    if b.volume.is_none() {
+        return;
+    }
     for (e, pull, at) in &holes {
         // back faces only: the camera may be inside the box, and the shader marches the ray from there
         let base =
             StandardMaterial { unlit: true, cull_mode: Some(bevy::render::render_resource::Face::Front), double_sided: false, alpha_mode: AlphaMode::Premultiplied, ..default() };
         let material =
             materials.add(HoleVolumeMaterial { base, extension: HoleVolumeGas { u: b.volume_uniform(at.translation(), pull, 0.0), frame: default(), noise: noise.0.clone() } });
-        let size = Vec3::new(2.0 * pull.radius, 2.0 * box_half_height(thickness, pull), 2.0 * pull.radius) * 1.02;
         commands.entity(e).insert(HoleLook).with_child((
             HoleDisc { flash: 0.0, shown: 0.0 },
             Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
             MeshMaterial3d(material),
-            Transform::from_scale(size),
+            b.volume_box_transform(pull),
             Visibility::Visible,
             super::compare::FrameGated { block: "black_holes", when_on: Some(Visibility::Visible) },
             bevy::camera::visibility::NoFrustumCulling,
@@ -614,11 +624,11 @@ fn update_volumes(
     look: Res<Look>,
     time: Res<Time>,
     holes: Query<(Ref<GlobalTransform>, &Pull)>,
-    mut boxes: Query<(&ChildOf, &mut HoleDisc, &MeshMaterial3d<HoleVolumeMaterial>)>,
+    mut boxes: Query<(&ChildOf, &mut HoleDisc, &MeshMaterial3d<HoleVolumeMaterial>, &mut Transform)>,
     mut materials: ResMut<Assets<HoleVolumeMaterial>>,
 ) {
     let Some(b) = &look.black_holes else { return };
-    for (parent, mut disc, mat) in &mut boxes {
+    for (parent, mut disc, mat, mut tf) in &mut boxes {
         let Ok((at, pull)) = holes.get(parent.parent()) else { continue };
         disc.flash = (disc.flash - time.delta_secs() / FLASH_SECONDS).max(0.0);
         let flash = disc.flash * disc.flash;
@@ -627,6 +637,7 @@ fn update_volumes(
         }
         let Some(mut m) = materials.get_mut(&mat.0) else { continue };
         m.extension.u = b.volume_uniform(at.translation(), pull, flash);
+        *tf = b.volume_box_transform(pull);
         disc.shown = flash;
     }
 }

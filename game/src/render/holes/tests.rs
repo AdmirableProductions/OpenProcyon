@@ -26,10 +26,26 @@ fn absent_without_the_key_and_the_horizon_is_the_kill_core_by_default() {
     assert_eq!(shots.reach, crate::blackhole::ConsumeShots::REACH);
     assert!(parse(&json!({"consume_shots": false})).unwrap().consume_shots.is_none());
     let tuned = parse(&json!({"consume_shots": {"reach": 0.2, "accel": 0.1, "accel_core": 0.5, "swirl": 0.3}})).unwrap().consume_shots.unwrap();
-    assert_eq!(tuned, crate::blackhole::ConsumeShots { reach: 0.2, accel: 0.1, accel_core: 0.5, swirl: 0.3 });
+    assert_eq!(tuned, crate::blackhole::ConsumeShots { reach: 0.2, accel: 0.1, accel_core: 0.5, swirl: 0.3, band: 0.0 });
     assert_eq!(parse(&json!({"consume_shots": {"reach": 2.0}})).unwrap().consume_shots.unwrap().reach, 1.0);
     assert_eq!(parse(&json!({"consume_shots": {"reach": -1}})).unwrap().consume_shots.unwrap().reach, 0.0);
     assert!(b.disc.inner > b.horizon && b.disc.outer > b.disc.inner && b.disc.outer <= 1.0);
+}
+
+#[test]
+fn volume_drop_lowers_the_centre_and_opacity_and_shot_band_parse() {
+    let b = parse(&json!({"drop": 0.08, "volume": {"thickness": 0.01, "steps": 40, "opacity": 0.25}})).unwrap();
+    assert_eq!(b.volume, Some((0.01, 40.0)));
+    assert_eq!(b.opacity, 0.25);
+    let pull = Pull::for_terrain("Terrain_BlackHole_Small").unwrap();
+    let lowered = 0.08 * pull.radius;
+    assert!((b.singularity(Vec3::Y * 10.0, &pull) - Vec3::new(0.0, 10.0 - lowered, 0.0)).length() < 1e-4);
+    let u = b.volume_uniform(Vec3::ZERO, &pull, 0.0);
+    assert!((u.centre.y + lowered).abs() < 1e-4);
+    assert!((u.params.z - 0.25).abs() < 1e-4);
+    assert!((u.funnel.w - lowered).abs() < 1e-4);
+    let shots = parse(&json!({"consume_shots": {"band": 0.2}})).unwrap().consume_shots.unwrap();
+    assert!((shots.band - 0.2).abs() < 1e-4);
 }
 
 #[test]

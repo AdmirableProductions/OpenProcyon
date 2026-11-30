@@ -18,6 +18,9 @@ pub struct ConsumeShots {
     pub accel: f32,
     pub accel_core: f32,
     pub swirl: f32,
+    /// Extra vertical half-height of the swallow volume, a share of the pull radius. Zero (the default) is a sphere
+    /// the size of the kill horizon, so a shot passing over the pit is not swallowed in mid-air.
+    pub band: f32,
 }
 
 impl ConsumeShots {
@@ -25,9 +28,10 @@ impl ConsumeShots {
     pub const ACCEL: f32 = 0.15;
     pub const ACCEL_CORE: f32 = 0.8;
     pub const SWIRL: f32 = 0.45;
+    pub const BAND: f32 = 0.0;
 
     pub fn defaults() -> Self {
-        Self { reach: Self::REACH, accel: Self::ACCEL, accel_core: Self::ACCEL_CORE, swirl: Self::SWIRL }
+        Self { reach: Self::REACH, accel: Self::ACCEL, accel_core: Self::ACCEL_CORE, swirl: Self::SWIRL, band: Self::BAND }
     }
 
     /// World radius inside which a shot starts to curve. Zero means no bend (shots can still be swallowed at the kill horizon).
@@ -46,17 +50,18 @@ impl Default for ConsumeShots {
 #[derive(Component)]
 pub struct ShotGulp;
 
-/// Closest point on the horizontal segment `a`..`b` to the hole's centre, if that point is inside `radius`.
-pub fn segment_enters_circle(a: Vec3, b: Vec3, hole: Vec3, radius: f32) -> Option<Vec3> {
-    let pa = Vec2::new(a.x - hole.x, a.z - hole.z);
-    let pb = Vec2::new(b.x - hole.x, b.z - hole.z);
-    let d = pb - pa;
-    let t = if d.length_squared() < 1e-12 { 0.0 } else { (-pa.dot(d) / d.length_squared()).clamp(0.0, 1.0) };
-    let p = pa + d * t;
-    if p.length() > radius {
+/// Closest point on the segment `a`..`b` to the swallow volume: a sphere of `radius` at `hole`, stretched vertically
+/// by `band` world units of extra half-height (`0` is a sphere, so a shot over the pit is not caught).
+pub fn segment_enters_horizon(a: Vec3, b: Vec3, hole: Vec3, radius: f32, band: f32) -> Option<Vec3> {
+    let d = b - a;
+    let t = if d.length_squared() < 1e-12 { 0.0 } else { ((hole - a).dot(d) / d.length_squared()).clamp(0.0, 1.0) };
+    let p = a + d * t;
+    let half = band.max(0.0);
+    let axis_y = p.y.clamp(hole.y - half, hole.y + half);
+    if p.distance(Vec3::new(hole.x, axis_y, hole.z)) > radius {
         return None;
     }
-    Some(Vec3::new(hole.x + p.x, a.y + (b.y - a.y) * t, hole.z + p.y))
+    Some(p)
 }
 
 /// Not retail: bend shells toward a hole and destroy those that enter the horizon, before they can hit anything beyond it.
@@ -82,7 +87,8 @@ pub fn consume_shots(
         let mut vel = shell.velocity();
         let mut swallowed_at = None;
         for (hole_tf, pull) in &holes {
-            let hole = hole_tf.translation;
+            let drop = extras.as_deref().map(|e| e.drop).unwrap_or(0.0) * pull.radius;
+            let hole = hole_tf.translation - Vec3::Y * drop;
             let core = kill_share.map(|s| s * pull.radius).unwrap_or_else(|| pull.core());
             let distance = inward(hole, start).length();
             let reach = settings.reach_radius(pull);
@@ -91,7 +97,8 @@ pub fn consume_shots(
                 vel += infall_dir(hole, start, settings.swirl) * a * dt;
             }
             let end = start + vel * dt;
-            if let Some(at) = segment_enters_circle(start, end, hole, core.max(1e-4))
+            let band = settings.band.max(0.0) * pull.radius;
+            if let Some(at) = segment_enters_horizon(start, end, hole, core.max(1e-4), band)
                 && swallowed_at.is_none_or(|(prev, _)| start.distance(at) < start.distance(prev))
             {
                 swallowed_at = Some((at, hole));
@@ -114,12 +121,14 @@ mod tests {
     #[test]
     fn a_segment_through_the_horizon_is_caught_and_one_that_misses_is_not() {
         let hole = Vec3::ZERO;
-        let hit = segment_enters_circle(Vec3::new(-20.0, 2.0, 0.0), Vec3::new(20.0, 2.0, 0.0), hole, 5.0).unwrap();
+        let hit = segment_enters_horizon(Vec3::new(-20.0, 2.0, 0.0), Vec3::new(20.0, 2.0, 0.0), hole, 5.0, 0.0).unwrap();
         assert!(hit.x.abs() < 1e-4 && hit.z.abs() < 1e-4, "{hit:?}");
         assert!((hit.y - 2.0).abs() < 1e-4);
-        assert!(segment_enters_circle(Vec3::new(-20.0, 0.0, 20.0), Vec3::new(20.0, 0.0, 20.0), hole, 5.0).is_none());
-        let inside = segment_enters_circle(Vec3::new(1.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0), hole, 5.0).unwrap();
+        assert!(segment_enters_horizon(Vec3::new(-20.0, 0.0, 20.0), Vec3::new(20.0, 0.0, 20.0), hole, 5.0, 0.0).is_none());
+        let inside = segment_enters_horizon(Vec3::new(1.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0), hole, 5.0, 0.0).unwrap();
         assert!((inside - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-4, "already inside, got {inside:?}");
+        assert!(segment_enters_horizon(Vec3::new(-20.0, 20.0, 0.0), Vec3::new(20.0, 20.0, 0.0), hole, 5.0, 0.0).is_none(), "a shot over the pit must not be swallowed in mid-air");
+        assert!(segment_enters_horizon(Vec3::new(-20.0, 20.0, 0.0), Vec3::new(20.0, 20.0, 0.0), hole, 5.0, 16.0).is_some());
     }
 
     #[test]

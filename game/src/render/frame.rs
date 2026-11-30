@@ -223,7 +223,8 @@ mod tests {
         assert_eq!((rows[BOLT_AT].truncate(), rows[BOLT_FROM], rows[BOLT_TO].truncate()), (Vec3::X, Vec4::new(0.0, 0.0, 0.0, 1.0), Vec3::X * 2.0));
         assert!(rows[BOLT_AT].w < 1.0, "the bolt was just now");
         assert_eq!(rows[HOLES_INFO], Vec4::new(1.0, 1.5, 0.0, 0.0));
-        assert_eq!((rows[HOLES].truncate(), rows[HOLES].w), (Vec3::new(100.0, 0.0, 0.0), hole.core()), "a flat hole bends the sky at itself, round its kill core");
+        let drop = 0.02 * hole.radius;
+        assert_eq!((rows[HOLES].truncate(), rows[HOLES].w), (Vec3::new(100.0, -drop, 0.0), hole.core()), "a flat hole bends the sky at the dropped disc, round its kill core");
         assert_eq!(rows[HOLE_REACH], Vec4::new(hole.radius, hole.core(), 0.0, 0.0));
     }
 

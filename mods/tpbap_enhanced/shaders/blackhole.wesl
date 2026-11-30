@@ -20,18 +20,20 @@ import openprocyon::render::frame::frame;
 struct Hole {
     // xyz: centre (world), w: pull radius
     centre: vec4<f32>,
-    // x: horizon (lip) radius, y: core radius, z: ring thickness (world units), w: lensing strength
+    // x: horizon (lip) radius, y: core radius, z: ring thickness (world units), w: disc.sharpness (volume)
     shape: vec4<f32>,
     // x: disc inner radius, y: outer radius (world units), z: spin (turns a second), w: brightness
     disc: vec4<f32>,
     // rgb: the hot colour (toward the core)
     color: vec4<f32>,
-    // x: swallow flash 0..1, y: glow (the clock is frame.clock)
+    // x: swallow flash 0..1, y: glow (the clock is frame.clock), z: volume.opacity, w: disc.detail (volume)
     params: vec4<f32>,
     // x: funnel depth, y: throat radius, z: how far under the plane the rim lies (world units)
     funnel: vec4<f32>,
     // rgb: the outer water
     rim: vec4<f32>,
+    // Not retail: x: disc.particles.count, y: mote radius (world units), z: mote brightness (volume)
+    motes: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> hole: Hole;

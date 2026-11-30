@@ -152,6 +152,21 @@ pub struct Disc {
     pub spin: f32,
     /// Brightness; above 1 so the bloom catches it.
     pub brightness: f32,
+    /// Not retail: tightens the volume disc's vertical and radial falloff (1 = the earlier soft sheet).
+    pub sharpness: f32,
+    /// Not retail: frequency of the volume disc's spiral arms and strands (1 = the earlier look).
+    pub detail: f32,
+    /// Not retail: sparse glowing motes that spiral in the volume disc. Off when `count` is 0.
+    pub particles: DiscParticles,
+}
+
+/// Not retail: `disc.particles`. Off unless `count` is set above 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiscParticles {
+    pub count: f32,
+    /// Radius of a mote, a share of the pull radius.
+    pub size: f32,
+    pub brightness: f32,
 }
 
 pub fn parse(v: &Value) -> Option<BlackHoles> {
@@ -168,6 +183,16 @@ pub fn parse(v: &Value) -> Option<BlackHoles> {
                 outer: num(&d["outer"], 0.62).clamp(inner + 0.01, 1.0),
                 spin: num(&d["spin"], 0.08),
                 brightness: num(&d["brightness"], 2.0).max(0.0),
+                sharpness: num(&d["sharpness"], 1.0).clamp(0.25, 4.0),
+                detail: num(&d["detail"], 1.0).clamp(0.25, 4.0),
+                particles: {
+                    let p = &d["particles"];
+                    DiscParticles {
+                        count: num(&p["count"], 0.0).clamp(0.0, 64.0),
+                        size: num(&p["size"], 0.008).clamp(0.001, 0.05),
+                        brightness: num(&p["brightness"], 1.0).clamp(0.0, 8.0),
+                    }
+                },
             },
             glow: num(&v["glow"], 0.4).max(0.0),
             drop: num(&v["drop"], 0.02).clamp(0.0, 0.5),
@@ -237,18 +262,20 @@ fn parse_consume(v: &Value) -> Option<ConsumeWrecks> {
 pub struct HoleUniform {
     /// xyz: the hole's centre (world), w: the pull radius
     pub centre: Vec4,
-    /// x: horizon radius (world units), y: the kill core's radius, z: ring thickness (world units)
+    /// x: horizon radius (world units), y: the kill core's radius, z: ring thickness (world units), w: disc.sharpness (volume)
     pub shape: Vec4,
     /// x: disc inner radius, y: outer radius (world units), z: spin (turns a second), w: brightness
     pub disc: Vec4,
     /// rgb: the disc's cooler colour
     pub color: Vec4,
-    /// x: swallow flash 0..1, y: glow (the clock is the frame data's, `frame.rs`)
+    /// x: swallow flash 0..1, y: glow (the clock is the frame data's, `frame.rs`), z: volume.opacity, w: disc.detail (volume)
     pub params: Vec4,
     /// x: the funnel's depth, y: its throat radius, z: how far under the plane its rim lies (world units; x = 0: flat)
     pub funnel: Vec4,
     /// rgb: the outer water's colour
     pub rim: Vec4,
+    /// Not retail: x: disc.particles.count, y: mote radius (world units), z: mote brightness.
+    pub motes: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Default)]
@@ -308,12 +335,13 @@ impl BlackHoles {
         let r = pull.radius;
         HoleUniform {
             centre: centre.extend(r),
-            shape: Vec4::new(self.horizon * r, pull.core(), self.ring * r, 0.0),
+            shape: Vec4::new(self.horizon * r, pull.core(), self.ring * r, self.disc.sharpness),
             disc: Vec4::new(self.disc.inner * r, self.disc.outer * r, self.disc.spin, self.disc.brightness),
             color: self.disc.color.extend(0.0),
-            params: Vec4::new(flash, self.glow, 0.0, 0.0),
+            params: Vec4::new(flash, self.glow, 0.0, self.disc.detail),
             funnel: Vec4::new(self.depth * r, self.throat * r, self.drop * r, 0.0),
             rim: self.rim.extend(0.0),
+            motes: Vec4::ZERO,
         }
     }
 
@@ -571,6 +599,7 @@ impl BlackHoles {
         let mut u = self.uniform(centre - Vec3::Y * drop, pull, flash);
         u.funnel = Vec4::new(box_half_height(thickness, pull), steps, thickness * pull.radius, drop);
         u.params.z = self.opacity;
+        u.motes = Vec4::new(self.disc.particles.count, self.disc.particles.size * pull.radius, self.disc.particles.brightness, 0.0);
         u
     }
 

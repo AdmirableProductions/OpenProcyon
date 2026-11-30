@@ -49,6 +49,38 @@ fn volume_drop_lowers_the_centre_and_opacity_and_shot_band_parse() {
 }
 
 #[test]
+fn volume_disc_sharpness_detail_and_particles_parse() {
+    let b = parse(&json!({
+        "disc": {"sharpness": 1.7, "detail": 1.8, "particles": {"count": 56, "size": 0.007, "brightness": 1.3}},
+        "volume": {"thickness": 0.01, "steps": 40}
+    }))
+    .unwrap();
+    assert!((b.disc.sharpness - 1.7).abs() < 1e-4);
+    assert!((b.disc.detail - 1.8).abs() < 1e-4);
+    assert_eq!(b.disc.particles.count, 56.0);
+    assert!((b.disc.particles.size - 0.007).abs() < 1e-4);
+    assert!((b.disc.particles.brightness - 1.3).abs() < 1e-4);
+    let pull = Pull::for_terrain("Terrain_BlackHole_Small").unwrap();
+    let u = b.volume_uniform(Vec3::ZERO, &pull, 0.0);
+    assert!((u.shape.w - 1.7).abs() < 1e-4);
+    assert!((u.params.w - 1.8).abs() < 1e-4);
+    assert!((u.motes.x - 56.0).abs() < 1e-4);
+    assert!((u.motes.y - 0.007 * pull.radius).abs() < 1e-4);
+    assert!((u.motes.z - 1.3).abs() < 1e-4);
+    let defaults = parse(&json!({"volume": {}})).unwrap();
+    assert_eq!((defaults.disc.sharpness, defaults.disc.detail, defaults.disc.particles.count), (1.0, 1.0, 0.0));
+    let clamped = parse(&json!({
+        "disc": {"sharpness": 99, "detail": 0, "particles": {"count": 200, "size": 0, "brightness": -1}}
+    }))
+    .unwrap();
+    assert_eq!(clamped.disc.sharpness, 4.0);
+    assert_eq!(clamped.disc.detail, 0.25);
+    assert_eq!(clamped.disc.particles.count, 64.0);
+    assert_eq!(clamped.disc.particles.size, 0.001);
+    assert_eq!(clamped.disc.particles.brightness, 0.0);
+}
+
+#[test]
 fn values_are_clamped_and_disc_edges_keep_their_order() {
     let b = parse(&json!({"horizon": 3, "lensing": 99, "ring": -1, "disc": {"inner": 0.8, "outer": 0.1, "brightness": -2}})).unwrap();
     assert_eq!((b.horizon, b.lensing, b.ring, b.disc.brightness), (0.95, 4.0, 0.0, 0.0));

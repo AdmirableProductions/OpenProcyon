@@ -18,18 +18,20 @@ import bevy_pbr::prepass::utils as prepass_utils;
 struct Hole {
     // xyz: centre (world), w: pull radius
     centre: vec4<f32>,
-    // x: horizon (lip) radius, y: core radius, z: ring thickness (world units)
+    // x: horizon (lip) radius, y: core radius, z: ring thickness (world units), w: disc.sharpness
     shape: vec4<f32>,
     // x: disc inner radius, y: outer radius, z: spin (turns a second), w: brightness
     disc: vec4<f32>,
     // rgb: the hot colour
     color: vec4<f32>,
-    // x: swallow flash 0..1, y: glow, z: volume.opacity 0..1
+    // x: swallow flash 0..1, y: glow, z: volume.opacity 0..1, w: disc.detail
     params: vec4<f32>,
     // x: the box's half height (world units), y: ray steps, z: the gas's half thickness at the rim, w: drop (world units under the ship plane)
     funnel: vec4<f32>,
     // rgb: the outer gas
     rim: vec4<f32>,
+    // Not retail: x: disc.particles.count, y: mote radius (world units), z: mote brightness
+    motes: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> hole: Hole;
@@ -51,6 +53,7 @@ fn spiral(a: f32, k: f32, along: f32, at: vec2<f32>) -> vec4<f32> {
 fn gas(rel: vec3<f32>, rho: f32, half_h: f32, turn: f32, t: f32) -> vec3<f32> {
     let radius = hole.centre.w;
     let core = hole.shape.x;
+    let det = max(hole.params.w, 0.25);
     let c = cos(turn);
     let s = sin(turn);
     let r = vec2<f32>(c * rel.x - s * rel.z, s * rel.x + c * rel.z);
@@ -62,15 +65,18 @@ fn gas(rel: vec3<f32>, rho: f32, half_h: f32, turn: f32, t: f32) -> vec3<f32> {
     let vo = h * 0.9;
     let a = spiral(2.0 * (theta - 2.0 * lr), 0.9, lr * 0.7 + 1.3 + vo, vec2<f32>(4.0));
     let wound = theta - 1.9 * lr + (a.g - 0.5) * 1.4;
-    let arm = pow(0.5 + 0.5 * cos(2.0 * wound), 1.2);
+    let arm = pow(0.5 + 0.5 * cos(2.0 * wound), 1.2 * det);
     let near = 1.0 - smoothstep(1.0 * core, 2.0 * core, rho);
     let arms = mix(0.04 + 0.96 * arm, 1.0, near);
-    let f1 = spiral(2.0 * wound, 6.0, lr * 0.5 + t * 0.03 + 2.0 + vo, vec2<f32>(4.0));
-    let f2 = spiral(2.0 * (wound + (f1.r - 0.5) * 0.6), 12.0, lr * 0.4 + t * 0.05 + 7.0 + vo * 1.7, vec2<f32>(2.0)).r;
+    let f1 = spiral(2.0 * wound, 6.0 * det, lr * 0.5 + t * 0.03 + 2.0 + vo, vec2<f32>(4.0));
+    let f2 = spiral(2.0 * (wound + (f1.r - 0.5) * 0.6) * det, 12.0 * det, lr * 0.4 + t * 0.05 + 7.0 + vo * 1.7, vec2<f32>(2.0)).r;
+    let f3 = spiral(4.0 * wound * det, 24.0 * det, lr * 0.8 + t * 0.09 + 13.0 + vo * 2.2, vec2<f32>(1.5)).r;
     let strands = smoothstep(0.3, 0.75, 0.6 * f1.r + 0.4 * f2);
-    let body = arms * (0.25 + 0.95 * strands) * (0.55 + 0.9 * a.r);
-    let dens = smoothstep(0.32, 0.62, body + 0.12 * near);
-    let vein = pow(1.0 - smoothstep(0.0, 0.06, abs(f2 - 0.5)), 3.0) * arms;
+    let fine = smoothstep(0.35, 0.7, f3);
+    let body = arms * (0.25 + 0.95 * mix(strands, strands * (0.4 + 0.9 * fine), saturate(det - 1.0))) * (0.55 + 0.9 * a.r);
+    // at detail 1 this is the earlier soft density; higher detail tightens the clumps
+    let dens = smoothstep(0.32, mix(0.62, 0.5, saturate(det - 1.0)), body + 0.12 * near);
+    let vein = pow(1.0 - smoothstep(0.0, 0.06 / det, abs(f2 - 0.5)), 3.0) * arms;
     return vec3<f32>(dens, vein, strands);
 }
 
@@ -146,8 +152,20 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
 
     var light = vec3<f32>(0.0);
     var tr = 1.0;
-    if t1 > t0 {
-        let len = t1 - t0;
+    // march only the thin disc slab so the steps land in the gas (a tall box around a thin disc otherwise undersamples and looks fuzzy)
+    var t_gas0 = t0;
+    var t_gas1 = t1;
+    let slab = max(hole.funnel.z * 1.6, 0.05);
+    if abs(dir.y) > 1e-5 {
+        let t_lo = (c.y - slab - eye.y) / dir.y;
+        let t_hi = (c.y + slab - eye.y) / dir.y;
+        t_gas0 = max(t0, min(t_lo, t_hi));
+        t_gas1 = min(t1, max(t_lo, t_hi));
+    } else if abs(eye.y - c.y) > slab {
+        t_gas1 = t_gas0;
+    }
+    if t_gas1 > t_gas0 {
+        let len = t_gas1 - t_gas0;
         let steps = clamp(hole.funnel.y, 8.0, 96.0);
         let dt = len / steps;
         let jitter = fract(52.9829189 * fract(dot(in.position.xy, vec2<f32>(0.06711056, 0.00583715))));
@@ -160,11 +178,12 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
         // opacity 0: the earlier thin disc; 1: a denser veil that hides what sits behind the gas
         let opacity = saturate(hole.params.z);
         let sigma = mix(9.0 / radius, 6.0 / max(hole.funnel.z, 1.0), opacity);
+        let sh = max(hole.shape.w, 0.25);
         for (var i = 0; i < 96; i = i + 1) {
             if f32(i) >= steps {
                 break;
             }
-            let x = eye + dir * (t0 + (f32(i) + jitter) * dt);
+            let x = eye + dir * (t_gas0 + (f32(i) + jitter) * dt);
             let rel = x - c;
             let rho = length(vec2<f32>(rel.x, rel.z));
             // disc.inner / disc.outer (world units) size the gas annulus
@@ -177,12 +196,13 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
             // thin at the inner lip, flaring toward the outer edge
             let hh = hole.funnel.z * (0.2 + 0.8 * share);
             let vy = rel.y / hh;
-            let vertical = exp(-2.0 * vy * vy);
+            let vertical = exp(-2.0 * sh * vy * vy);
             if vertical < 0.02 {
                 continue;
             }
-            let edge = (1.0 - smoothstep(outer * 0.88, outer, rho))
-                * smoothstep(inner, inner + max((outer - inner) * 0.08, 1.0), rho);
+            let fade = 0.08 / sh;
+            let edge = (1.0 - smoothstep(outer * (1.0 - 0.12 / sh), outer, rho))
+                * smoothstep(inner, inner + max((outer - inner) * fade, 1.0 / sh), rho);
             // faster near the core
             let rate = hole.disc.z * TAU * period * pow(max(hole.shape.x / rho, 0.2), 1.5);
             let ga = gas(rel, rho, hh, -(pa - 0.5) * rate, t);
@@ -212,6 +232,41 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
                 break;
             }
         }
+    }
+    // sparse glowing motes on Keplerian orbits in the disc (disc.particles; count 0 is off)
+    let mote_n = i32(clamp(hole.motes.x, 0.0, 64.0));
+    let mote_r = max(hole.motes.y, 0.05);
+    let mote_b = hole.motes.z * bright;
+    let inner_m = max(hole.disc.x, rs);
+    let outer_m = max(hole.disc.y, inner_m + 0.01);
+    for (var i = 0; i < 64; i = i + 1) {
+        if i >= mote_n {
+            break;
+        }
+        let fi = f32(i) + 0.37;
+        let h1 = fract(sin(fi * 12.9898) * 43758.5453);
+        let h2 = fract(sin(fi * 78.233) * 23421.631);
+        let h3 = fract(sin(fi * 45.164) * 192.231);
+        // denser toward the core
+        let u = pow(h1, 0.55);
+        let rho_m = mix(inner_m, outer_m, u);
+        let kepler = pow(max(hole.shape.x / rho_m, 0.2), 1.5);
+        let ang = h2 * TAU - hole.disc.z * TAU * frame.clock.y * kepler;
+        let pos = c + vec3<f32>(cos(ang) * rho_m, (h3 - 0.5) * hole.funnel.z * 0.55, sin(ang) * rho_m);
+        let op = pos - eye;
+        let t_m = dot(op, dir);
+        if t_m < t0 || t_m > t1 {
+            continue;
+        }
+        let closest_m = length(op - dir * t_m);
+        let rad = mote_r * mix(1.15, 0.55, u);
+        let glow_m = exp(-(closest_m * closest_m) / max(rad * rad, 1e-4));
+        if glow_m < 0.03 {
+            continue;
+        }
+        let hot_m = 1.0 - u;
+        let col_m = mix(hole.color.rgb, vec3<f32>(1.0, 0.82, 0.5), hot_m * 0.85);
+        light += col_m * glow_m * mote_b * (0.55 + 0.9 * hot_m);
     }
     // the ball is opaque black: what is behind it, gas included, is hidden
     let alpha = select(1.0 - tr, 1.0, ball);

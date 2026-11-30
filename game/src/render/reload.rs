@@ -75,9 +75,7 @@ pub fn apply() -> Result<Look, String> {
     let base = crate::base_assets();
     let mut layers = vec![crate::content_dir()];
     layers.extend(crate::modding::active().iter().cloned());
-    let Some(doc) = crate::modding::merged_look(&base, &layers) else {
-        return Err("no look.json in the base or the active mods".into());
-    };
+    let doc = crate::modding::merged_look(&base, &layers)?;
     // `profile_json` adds sky and nebula accents from the overlay; write the merged look first so it reads this pass.
     let root = crate::assets_dir();
     let path = root.join(super::PROFILE);

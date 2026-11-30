@@ -846,12 +846,17 @@ fn wants_layer(rel: &str, doc: Option<&Value>) -> bool {
 }
 
 /// Not retail: the layered `data/render/look.json` this launch's mods would write, without rebuilding the overlay.
-/// `mods` is overlay order (content, then the active mods). Missing or unreadable files are skipped.
-pub fn merged_look(base: &Path, mods: &[PathBuf]) -> Option<Value> {
+/// `mods` is overlay order (content, then the active mods). Missing files are skipped. A look.json that is present but
+/// unreadable is an error, so a typo cannot drop a later layer and leave an earlier profile as a successful merge.
+pub fn merged_look(base: &Path, mods: &[PathBuf]) -> Result<Value, String> {
     let mut doc = crate::data::load_as::<Value>(&base.join(crate::render::PROFILE), None).ok();
     for m in mods {
         let path = m.join(crate::render::PROFILE);
-        let Ok(v) = crate::data::load_as::<Value>(&path, None) else { continue };
+        if !path.is_file() {
+            continue;
+        }
+        let name = m.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let v = crate::data::load_as::<Value>(&path, Some(name)).map_err(|e| e.to_string())?;
         match merge_rule(crate::render::PROFILE, Some(&v)) {
             MergeRule::Layered => {
                 let over = without_layer(&v);
@@ -864,7 +869,7 @@ pub fn merged_look(base: &Path, mods: &[PathBuf]) -> Option<Value> {
             _ => {}
         }
     }
-    doc
+    doc.ok_or_else(|| "no look.json in the base or the active mods".into())
 }
 
 /// A copy of `v` without the `"layer"` flag, so the overlay file the game reads is a plain profile.
@@ -1277,6 +1282,57 @@ mod tests {
         assert_eq!(look["surfaces"]["rules"], serde_json::json!([{"match": ["wood"]}]), "arrays in the layered look replace whole");
         let parsed = crate::render::sails::parse(&look["sails"]).unwrap();
         assert!((parsed.wave - 5.0).abs() < 1e-4, "params plus the layered wave: honeycomb spacing 5, not remaster's alias 14");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn merged_look_layers_a_later_profile_and_keeps_its_new_keys() {
+        let dir = std::env::temp_dir().join(format!("procyon-merged-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let base = dir.join("base");
+        std::fs::create_dir_all(base.join("data")).unwrap();
+        let rem = dir.join("remaster");
+        std::fs::create_dir_all(rem.join("data/render")).unwrap();
+        std::fs::write(rem.join("data/render/look.json"), r#"{"black_holes":{"horizon":0.25,"lensing":0.04,"drop":0.02},"engines":{"length":0.45}}"#).unwrap();
+        let enh = dir.join("tpbap_enhanced");
+        std::fs::create_dir_all(enh.join("data/render")).unwrap();
+        std::fs::write(
+            enh.join("data/render/look.json"),
+            r#"{"layer":true,"reload":"L","black_holes":{"horizon":0.05,"kill":true,"consume_shots":{"reach":0.35}},"engines":{"reach":0.6}}"#,
+        )
+        .unwrap();
+        let look = merged_look(&base, &[rem, enh]).unwrap();
+        assert!(look.get("layer").is_none());
+        assert_eq!(look["reload"], serde_json::json!("L"));
+        assert_eq!(look["black_holes"]["horizon"], serde_json::json!(0.05));
+        assert_eq!(look["black_holes"]["kill"], serde_json::json!(true));
+        assert_eq!(look["black_holes"]["consume_shots"]["reach"], serde_json::json!(0.35));
+        assert_eq!(look["black_holes"]["lensing"], serde_json::json!(0.04), "remaster-only keys remain");
+        assert_eq!(look["engines"]["reach"], serde_json::json!(0.6));
+        assert_eq!(look["engines"]["length"], serde_json::json!(0.45));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn merged_look_fails_when_a_later_look_is_not_json_instead_of_dropping_that_layer() {
+        let dir = std::env::temp_dir().join(format!("procyon-merged-look-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let base = dir.join("base");
+        std::fs::create_dir_all(base.join("data")).unwrap();
+        let rem = dir.join("remaster");
+        std::fs::create_dir_all(rem.join("data/render")).unwrap();
+        std::fs::write(rem.join("data/render/look.json"), r#"{"black_holes":{"horizon":0.25},"reload":false}"#).unwrap();
+        let enh = dir.join("tpbap_enhanced");
+        std::fs::create_dir_all(enh.join("data/render")).unwrap();
+        std::fs::write(enh.join("data/render/look.json"), "{\n    \"layer\": true,\n    \"consume_shots\": true {\n      \"reach\": 0.35\n    }\n}\n").unwrap();
+        let err = merged_look(&base, &[rem.clone(), enh]).unwrap_err();
+        assert!(err.contains("look.json"), "{err}");
+        assert!(err.contains("tpbap_enhanced"), "{err}");
+        // A missing look in a middle layer is still skipped.
+        let empty = dir.join("no-look");
+        std::fs::create_dir_all(&empty).unwrap();
+        let look = merged_look(&base, &[rem, empty]).unwrap();
+        assert_eq!(look["black_holes"]["horizon"], serde_json::json!(0.25));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

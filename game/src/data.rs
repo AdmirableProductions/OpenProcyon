@@ -733,8 +733,9 @@ impl Library {
         if ids.is_empty() {
             return Err(format!("no ships in {}/ships; run tools/build_assets.sh", root.display()));
         }
-        let (guns, bullets) = weapons::try_load_weapons(root)?;
-        let classes = ids.iter().map(|n| try_load_class(root, n, &guns)).collect::<Result<Vec<Class>, String>>()?;
+        let (mut guns, mut bullets) = weapons::try_load_weapons(root)?;
+        let mut classes = ids.iter().map(|n| try_load_class(root, n, &guns)).collect::<Result<Vec<Class>, String>>()?;
+        crate::foghorn::install(root, &mut guns, &mut bullets, &mut classes);
         weapons::check_weapon_refs(classes.iter().flat_map(|c| c.mounts.iter().map(|m| (c.name.as_str(), m.gun.as_str()))), &guns, &bullets)?;
         for c in &classes {
             crate::boarding::register(&c.name, c.crew, &c.boarding_points);

@@ -169,6 +169,11 @@ pub(super) fn damage_roll(lo: f32, hi: f32, rng: &mut Rng) -> f32 {
     rng.range(lo, hi).round()
 }
 
+/// Apply a damage roll to one section (no fire, no net). For non-shell hits such as the Foghorn wave.
+pub(crate) fn damage_section(class: &Class, hp: &mut Health, k: usize, lo: f32, hi: f32, invuln: f32, rng: &mut Rng) {
+    let _ = apply_ship_hit(class, hp, k, [lo, hi, 0.0, 0.0, 0.0], invuln, false, rng);
+}
+
 pub(super) fn apply_ship_hit(class: &Class, hp: &mut Health, k: usize, damage: [f32; 5], invuln: f32, fire_free: bool, rng: &mut Rng) -> ShipHit {
     let [lo, hi, _crit, fire_p, fire_str] = damage;
     let protected = invuln >= 1.0;

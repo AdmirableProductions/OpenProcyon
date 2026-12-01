@@ -1,0 +1,57 @@
+{
+  "reload": 14.0,
+  "points": 25,
+  "arc_deg": 50.0,
+  "thickness": 8.0,
+  "ai_high_beyond": 110.0,
+  "sound": ["Weapon_GravCharge_Fire", 0.95, 800.0],
+  "hit_sound": ["Damage_EtheriumShock_Wood", 0.7, 500.0],
+  "visual": {
+    "base": "gun_NovaMortarGun_Layer1.glb",
+    "barrel": "gun_NovaMortarGun_Layer1.glb",
+    "pivot": [0.0, 0.0, 0.0],
+    "muzzles": [[0.0, 0.93, 2.42]]
+  },
+  "low": {
+    "range": 130.0,
+    "speed": 45.0,
+    "cone": 35.0,
+    "rings": 4,
+    "ring_gap": 0.18,
+    "ring_size": 0.35,
+    "color": [1.0, 0.72, 0.25],
+    "alpha": 0.35,
+    "hull": [12.0, 18.0],
+    "cloth": [8.0, 12.0],
+    "knock": 10.0,
+    "slow_time": 6.0,
+    "slow": 0.35,
+    "stun_time": 0.0,
+    "stun_reload": 1.0
+  },
+  "high": {
+    "range": 230.0,
+    "speed": 95.0,
+    "cone": 12.0,
+    "rings": 5,
+    "ring_gap": 0.1,
+    "ring_size": 0.15,
+    "color": [0.55, 0.85, 1.0],
+    "alpha": 0.4,
+    "hull": [3.0, 6.0],
+    "cloth": [16.0, 22.0],
+    "knock": 2.0,
+    "slow_time": 0.0,
+    "slow": 0.0,
+    "stun_time": 8.0,
+    "stun_reload": 2.5
+  },
+  "ships": {
+    "Ship_Navy_ManOWar": {"pos": [0.0, 13.2, 2.2], "bank": 73, "layer": "NavyManowarShip_Layer3"},
+    "Ship_Navy_Frigate": {"pos": [0.0, 8.4, 2.0], "bank": 73, "layer": "NavyFrigateShip_Layer6"},
+    "Ship_Pirate_Galleon": {"pos": [0.0, 11.0, 2.0], "bank": 73, "layer": "PirateGalleonShip_Layer4"},
+    "Ship_Pirate_Barque": {"pos": [0.0, 8.8, 2.2], "bank": 72, "layer": "PirateBarqueShip_Layer4"},
+    "Ship_Procyon_ManOWar": {"pos": [0.0, 11.2, 2.0], "bank": 73, "layer": "ProcyonManowarShip_Layer3"},
+    "Ship_Procyon_Frigate": {"pos": [0.0, 8.7, 1.8], "bank": 72, "layer": "ProcyonFrigateShip_Layer2"}
+  }
+}

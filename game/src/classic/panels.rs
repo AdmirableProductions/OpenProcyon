@@ -285,6 +285,7 @@ fn build(
     mut last: Local<Option<(usize, &'static str, u32, Vec<String>)>>,
     speed: Option<Res<crate::panels::SpeedControl>>,
     arms: Option<Res<crate::arms::Arms>>,
+    horn: Option<Res<crate::foghorn::Foghorn>>,
     mut bars: ResMut<BarLayouts>,
 ) {
     let s = hud_scale(&window);
@@ -315,6 +316,10 @@ fn build(
     }
     if arms.is_some() {
         grab_plate(&mut commands, &c, fonts.as_deref(), root, (window.width() / s + bar_w) / 2.0, speed.is_some());
+    }
+    if horn.is_some() {
+        let below = u32::from(speed.is_some()) + u32::from(arms.is_some());
+        horn_plate(&mut commands, &c, fonts.as_deref(), root, (window.width() / s + bar_w) / 2.0, below);
     }
     {
         // Centred on a whole pixel: half a pixel of slack would blur the whole image.
@@ -830,6 +835,29 @@ fn grab_plate(commands: &mut Commands, c: &Ctx, fonts: Option<&crate::sprites::F
     let label = Node { justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..c.abs(b, 0.0, Vec2::new(w - b, h)) };
     commands.spawn((label, ChildOf(plate))).with_children(|p| {
         p.spawn(font.text("Grab", c.s, Color::srgb(0.25, 0.12, 0.03)));
+    });
+}
+
+/// Not retail: the Foghorn Low/High plate (only with `foghorn::Foghorn`, from the `foghorn` mod), a tooltip plate beside the
+/// command bar's right end, stacked above the Grab and game-speed plates when they are present. Shown while the command ship
+/// has a Foghorn; a click or H switches frequency.
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn horn_plate(commands: &mut Commands, c: &Ctx, fonts: Option<&crate::sprites::Fonts>, root: Entity, bar_right: f32, below: u32) {
+    use crate::foghorn::{HornButton, HornLabel, HornPlate};
+    let plate_h = c.size_of("ToolTipBackdrop_Center").y;
+    let w = 118.0;
+    let lift = 6.0 + (plate_h + 6.0) * below as f32;
+    let plate =
+        commands.spawn((HornPlate, Visibility::Hidden, Node { top: Val::Auto, bottom: px(lift, c.s), ..c.abs(bar_right + 6.0, 0.0, Vec2::new(w, plate_h)) }, ChildOf(root))).id();
+    if let Some(back) = crate::sprites::slice(c.assets, "tooltip", c.hud.skin, "nocursor") {
+        commands.spawn((HornButton, back, c.abs(0.0, 0.0, Vec2::new(w, plate_h)), ChildOf(plate), Solid, Interaction::None, FocusPolicy::Block));
+    } else {
+        commands.spawn((HornButton, Node { width: Val::Px(w), height: Val::Px(plate_h), ..default() }, ChildOf(plate), Solid, Interaction::None, FocusPolicy::Block));
+    }
+    let Some(font) = fonts.and_then(|f| f.0.get("UniversBold14")) else { return };
+    let label = Node { justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..c.abs(0.0, 0.0, Vec2::new(w, plate_h)) };
+    commands.spawn((label, ChildOf(plate))).with_children(|p| {
+        p.spawn((HornLabel, font.text("Horn: Low", c.s, Color::srgb(0.25, 0.12, 0.03))));
     });
 }
 

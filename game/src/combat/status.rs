@@ -164,6 +164,7 @@ pub fn gun_icon(g: &str) -> String {
         _ if g.contains("EnergyNet") => "EnergyNetLauncher".into(),
         _ if g.contains("Gattling") => "GattlingGun".into(),
         _ if g.contains("ArcturianFire") => "FireLauncher".into(),
+        _ if g.contains("Foghorn") => "NovaMortar".into(),
         _ if g.contains("NovaMortar") => "NovaMortar".into(),
         _ if g.contains("StarMortar") => "StarMortar".into(),
         _ if g.contains("StarMine") => "StarMine".into(),

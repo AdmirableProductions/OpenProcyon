@@ -352,7 +352,13 @@ pub(super) fn fire(
     fxl: Res<FxLib>,
     mut manual_fire: Query<&mut ManualFire>,
     look: Res<Look>,
-    (mut rng, spawn_order, mut start): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>, crate::scenario::BattleStart),
+    (mut rng, spawn_order, mut start, fog, freq): (
+        ResMut<SimRng>,
+        Query<&crate::scenario::SpawnIndex>,
+        crate::scenario::BattleStart,
+        Option<Res<crate::foghorn::Foghorn>>,
+        Query<&crate::foghorn::FreqMode>,
+    ),
     mut sfx: MessageWriter<Sfx>,
     mut fired: MessageWriter<Fired>,
     objects: Query<
@@ -375,6 +381,7 @@ pub(super) fn fire(
         Option<&crate::environment::ScanFactor>,
         // Not retail: an abandoned hull (`OP Abandon Ship`) cannot fire.
         Has<crate::lifeboats::Abandoned>,
+        Option<&crate::foghorn::Stun>,
     )>,
     others: Query<(Entity, &Transform, &Ship, &Health, Has<crate::commands::Commander>, Option<&crate::campaign::MissionShip>, Option<&crate::cloak::Cloak>)>,
     mut parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>,
@@ -459,7 +466,7 @@ pub(super) fn fire(
     let order = crate::scenario::in_spawn_order(&spawn_order, shooters.iter().map(|s| s.0), |e| *e);
     let mut walk = shooters.iter_many_mut(&order);
     while let Some(item) = walk.fetch_next() {
-        let Ok((me, tf, ship, mut states, health, mission, primary, pilot, cloak, posts, (boarding, member), scan, abandoned)) = item else { continue };
+        let Ok((me, tf, ship, mut states, health, mission, primary, pilot, cloak, posts, (boarding, member), scan, abandoned, stun)) = item else { continue };
         // A Dummy fires nothing, mines and point defence included (PROVISIONAL).
         if health.destroyed || abandoned || mission.is_some_and(|m| m.stance == crate::rules::Stance::Dummy) {
             ground.remove(&me);
@@ -755,7 +762,7 @@ pub(super) fn fire(
                 } else {
                     0.0
                 };
-                state.cooldown = gun.burst_cycle_cut(cut);
+                state.cooldown = gun.burst_cycle_cut(cut) * crate::foghorn::reload_scale(stun);
                 state.burst_timer = 0.0;
                 if !gun.dev_per_shot {
                     state.dev = burst_deviation(gun, distance, factor(), &mut rng);
@@ -799,6 +806,8 @@ pub(super) fn fire(
                         me,
                         gun_target.map(|t| t.entity),
                         shot,
+                        fog.as_deref(),
+                        freq.get(me).ok(),
                     );
                 }
             }
@@ -902,8 +911,13 @@ pub(super) fn launch_shell(
     shooter: Entity,
     target: Option<Entity>,
     shot: Launch,
+    fog: Option<&crate::foghorn::Foghorn>,
+    freq: Option<&crate::foghorn::FreqMode>,
 ) {
     let from = mgt.map_or(origin, |t| t.translation());
+    if crate::foghorn::try_launch(commands, fog, fxl, sfx, g, from, dir, side, shooter, mgt, mz, freq) {
+        return;
+    }
     let b = &lib.bullets[&g.bullet];
     // PROVISIONAL: one fire sound per shell of a burst.
     if let Some((n, vol, max)) = &g.sound {
@@ -977,6 +991,7 @@ pub(super) fn base_fire(
     lib: Res<Library>,
     fxl: Res<FxLib>,
     look: Res<Look>,
+    fog: Option<Res<crate::foghorn::Foghorn>>,
     (mut rng, spawn_order): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>),
     mut sfx: MessageWriter<Sfx>,
     mut fired: MessageWriter<Fired>,
@@ -1065,7 +1080,25 @@ pub(super) fn base_fire(
                         ..default()
                     };
                     let muzzle_transform = muzzle_pose(muzzle, tf, &parts, &globals);
-                    launch_shell(&mut commands, &assets, &lib, &fxl, &look, &mut sfx, gun, muzzle, muzzle_transform, origin, turn * aim_dir, side, me, Some(aim_at.entity), shot);
+                    launch_shell(
+                        &mut commands,
+                        &assets,
+                        &lib,
+                        &fxl,
+                        &look,
+                        &mut sfx,
+                        gun,
+                        muzzle,
+                        muzzle_transform,
+                        origin,
+                        turn * aim_dir,
+                        side,
+                        me,
+                        Some(aim_at.entity),
+                        shot,
+                        fog.as_deref(),
+                        None,
+                    );
                 }
             }
         }

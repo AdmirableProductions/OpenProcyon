@@ -29,6 +29,7 @@ pub mod exit;
 #[cfg(test)]
 mod fixed_tests;
 pub mod flag;
+pub mod foghorn;
 pub mod fx;
 mod gametime;
 pub mod geom;
@@ -241,7 +242,7 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             options_menu::plugin,
             starmap::plugin,
         ))
-        .add_plugins((alliance::plugin, arms::plugin, lifeboats::plugin, dragons::plugin, cloak::plugin, decals::plugin, stats::plugin, crew_arms::plugin))
+        .add_plugins((alliance::plugin, arms::plugin, foghorn::plugin, lifeboats::plugin, dragons::plugin, cloak::plugin, decals::plugin, stats::plugin, crew_arms::plugin))
         .add_plugins((sail_sides::plugin, sail_fade::plugin))
         // The presentation (docs/development.md "Layers"): views live outside this library, so shared code cannot reach into them.
         .add_plugins(view)

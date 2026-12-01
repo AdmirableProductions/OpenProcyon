@@ -323,6 +323,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Black holes that draw in wrecks and bend shots (`black_holes.consume_wrecks`, `consume_shots`) | `data/render/look.json` | presentation (wrecks), simulation (shots end at the horizon) | `game/src/blackhole/consume.rs`, `game/src/blackhole/shots.rs` |
 | Energy nets strung over the sails of one mast, moving off a destroyed mast (`nets.mast`, off by default) | `data/render/look.json` | simulation (which sails a net slows) | `game/src/combat/shells.rs`, `game/src/look_flags.rs` |
 | Pirate arms that grab for boarding and saws that cut (the bundled `pirate_grapple` mod, off by default) | `data/arms.json` | simulation | `game/src/arms.rs`, `game/src/boarding.rs`, `game/src/render/rigs.rs` |
+| Foghorn sonic weapon (the bundled `foghorn` mod, off by default) | `data/foghorn.json` | simulation | `game/src/foghorn.rs`, `game/src/combat/gunnery.rs`, `game/src/classic/panels.rs` |
 | Game-speed buttons | `data/hud/speed.json` (the bundled `game-speed` mod, on by default) | control | `game/src/panels.rs`, `game/src/classic/panels.rs` |
 | Pause key | always | control | `game/src/view.rs` |
 | Replace a retail texture by name (`textures/<name>.png` swapped into every model that uses it) | `textures/<name>.png` in a mod | presentation | `game/src/retail_tex.rs`, `game/src/modding.rs` |
@@ -876,6 +877,21 @@ when it grabbed, in that ship's frame). Once it bites, the hold keeps the grip p
 nearest), one at a time; saws cut any hostile hull in reach. Arms and saws stop with the ship's section nearest them, and on
 hold fire. The `rigs` render block reads what they do (`arms::Cue`, with `hold` per side): a grabbing arm's chain turns to put its claw
 on the held point (open while reaching, shut once it bites) and tracks it, a cutting saw spins at its fastest. Deterministic (no dice), so lockstep games stay in step when every player runs the mod.
+
+
+### Foghorn sonic weapon (`data/foghorn.json`, Not retail)
+A mod that ships `data/foghorn.json` (the bundled `foghorn` mod, unticked by default) adds a bow-mounted sonic Foghorn
+(`game/src/foghorn.rs`; nothing runs without the file). The gun uses the Nova cannon's `Non-Selectable Special Mount` type and
+turret model. That mount cannot be swapped in outfitting, so the file lists the ships that carry it rather than offering it as a
+buyable option. A shot is a cone of expanding rings (the beam gun's torus mesh), not a shell. Low frequency knocks ships back and
+slows them (the energy-net factor); High frequency damages sails and stuns gunners so they reload more slowly. The player switches
+mode with the Horn plate or the Foghorn Frequency key (H). Computer ships pick High when the target is farther than `ai_high_beyond`.
+All numbers are provisional.
+
+The file is `{"reload", "points", "arc_deg", "thickness", "ai_high_beyond", "sound", "hit_sound", "visual", "low", "high",
+"ships": {"<ship class or model scene>": {"pos": [x, y, z], "bank", "layer", "arc_deg"}}}`. Points are in the ship-model frame
+(x starboard, y bow, z up). A ship with no `pos` uses its bow tow point; `bank` is a free weapon-bar slot (0..79), defaulting to
+a centreline bow slot; `layer` is the section the mount dies with.
 
 ### HD skies (`tools/bake_sky.py`)
 `python -m tools.bake_sky [--size 2048] [--jobs N] [--split-stars] [skybox_07 ...]` rebakes each imported battle sky as a high-resolution cube map

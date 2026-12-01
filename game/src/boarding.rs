@@ -120,15 +120,18 @@ pub struct Grapple {
     sides: [Vec3; 2],
     /// Not retail: the grip point (grappler's ship frame) when an arm holds on instead of a harpoon (`arms.rs`).
     arm: Option<Vec3>,
+    /// Not retail: where an arm's claw holds the target (target's ship frame, on its hull).
+    contact: Option<Vec3>,
 }
 impl Grapple {
     fn new(grappler: Entity, target: Entity, flight: f32) -> Self {
-        Grapple { grappler, target, flight, span: 0.0, length: 0.0, sides: [Vec3::ZERO; 2], arm: None }
+        Grapple { grappler, target, flight, span: 0.0, length: 0.0, sides: [Vec3::ZERO; 2], arm: None, contact: None }
     }
     /// Not retail: an arm's grip (`arms.rs`): a grapple from the grip point `at` (ship frame) whose `flight` is the arm closing. It
     /// holds, pulls, snaps and lets go like a harpoon's and counts toward no harpoon limit.
-    pub fn arm_grip(grappler: Entity, target: Entity, flight: f32, at: Vec3) -> Self {
-        Grapple { arm: Some(at), ..Grapple::new(grappler, target, flight) }
+    /// `contact` is where the claw closes on the target's hull (target's ship frame).
+    pub fn arm_grip(grappler: Entity, target: Entity, flight: f32, at: Vec3, contact: Vec3) -> Self {
+        Grapple { arm: Some(at), contact: Some(contact), ..Grapple::new(grappler, target, flight) }
     }
     pub fn grappler(&self) -> Entity {
         self.grappler
@@ -139,6 +142,16 @@ impl Grapple {
     /// The grip point of an arm's grip; none for a harpoon.
     pub fn arm(&self) -> Option<Vec3> {
         self.arm
+    }
+    /// Where an arm's claw holds the target (target's ship frame); none for a harpoon.
+    pub fn contact(&self) -> Option<Vec3> {
+        self.contact
+    }
+    /// Not retail: an arm's hold keeps the hulls this close (centre distance): the line is shortened to it, never lengthened.
+    pub fn hold_within(&mut self, centres: f32) {
+        if self.flight <= 0.0 && self.span > 0.0 {
+            self.length = self.length.min(centres.max(0.0));
+        }
     }
     /// The hook (or the arm) has bitten.
     pub fn bitten(&self) -> bool {

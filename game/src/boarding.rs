@@ -200,7 +200,8 @@ struct Settled {
 pub struct BoardStatus {
     can_grapple: bool,
     /// Per ship: (the player is boarding it, the player may board it, the player holds a grapple on it).
-    targets: std::collections::HashMap<Entity, (bool, bool, bool)>,
+    /// Not retail: the fourth is whether the ship's arm could take hold of it (`arms::Ready`), which enables the Grapple slot too.
+    targets: std::collections::HashMap<Entity, (bool, bool, bool, bool)>,
 }
 impl BoardStatus {
     /// The Board slot: (shows stop, enabled). Stop is always enabled.
@@ -209,16 +210,17 @@ impl BoardStatus {
     }
     /// The Grapple slot: (shows stop, enabled).
     pub fn grapple(&self, target: Entity) -> (bool, bool) {
-        self.targets.get(&target).map_or((false, false), |s| if s.2 { (true, true) } else { (false, self.can_grapple) })
+        self.targets.get(&target).map_or((false, false), |s| if s.2 { (true, true) } else { (false, self.can_grapple || s.3) })
     }
 }
 /// The boarding menu's state for the local player's ship (view).
-fn status(boarders: Boarders, mut st: ResMut<BoardStatus>, ships: Query<Entity, With<Ship>>, player: Query<Entity, With<PlayerShip>>) {
+fn status(boarders: Boarders, mut st: ResMut<BoardStatus>, ships: Query<Entity, With<Ship>>, player: Query<Entity, With<PlayerShip>>, arms: Option<Res<crate::arms::Ready>>) {
     st.targets.clear();
     let Ok(me) = player.single() else { return };
     st.can_grapple = boarders.can_grapple(me);
     for e in ships.iter().filter(|e| *e != me) {
-        st.targets.insert(e, (boarders.boarding(me, e), boarders.can_board(me, e), boarders.grappling(me, e)));
+        let arm = arms.as_ref().is_some_and(|r| r.can(me, e));
+        st.targets.insert(e, (boarders.boarding(me, e), boarders.can_board(me, e), boarders.grappling(me, e), arm));
     }
 }
 

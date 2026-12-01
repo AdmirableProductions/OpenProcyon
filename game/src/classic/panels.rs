@@ -284,6 +284,7 @@ fn build(
     old: Query<Entity, With<HudRoot>>,
     mut last: Local<Option<(usize, &'static str, u32, Vec<String>)>>,
     speed: Option<Res<crate::panels::SpeedControl>>,
+    arms: Option<Res<crate::arms::Arms>>,
     mut bars: ResMut<BarLayouts>,
 ) {
     let s = hud_scale(&window);
@@ -311,6 +312,9 @@ fn build(
     commands_window(&mut commands, &c, root, window.width() / s, bar_w, floor);
     if speed.is_some() {
         speed_plate(&mut commands, &c, fonts.as_deref(), root, (window.width() / s + bar_w) / 2.0);
+    }
+    if arms.is_some() {
+        grab_plate(&mut commands, &c, fonts.as_deref(), root, (window.width() / s + bar_w) / 2.0, speed.is_some());
     }
     {
         // Centred on a whole pixel: half a pixel of slack would blur the whole image.
@@ -801,6 +805,32 @@ fn commands_window(commands: &mut Commands, c: &Ctx, root: Entity, screen_w: f32
         commands.spawn((action, c.put(&art, at.x, at.y), CommandArt([a, b]), ChildOf(bar), Solid, Interaction::None, FocusPolicy::Block));
         at.x += art.size.x;
     }
+}
+
+/// Not retail: the arm Grab icon (only with `arms::Arms`, from the `pirate_grapple` mod): the options menu's Grapple art and "Grab"
+/// on a tooltip plate beside the main bar's right end (above the game-speed plate when there is one), shown only while the command
+/// ship's arm can take hold of a ship (`arms::grab_button` shows it and acts on the click).
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn grab_plate(commands: &mut Commands, c: &Ctx, fonts: Option<&crate::sprites::Fonts>, root: Entity, bar_right: f32, above_speed: bool) {
+    use crate::arms::{GrabButton, GrabPlate};
+    let name = "OPTIONS_MENU_BUTTON_GRAPPLE_START";
+    let (Some(art), Some(states)) = (c.sprite(name), c.states(name)) else { return };
+    let plate_h = c.size_of("ToolTipBackdrop_Center").y;
+    let (w, b) = (110.0, 36.0);
+    let h = plate_h.max(b);
+    let lift = 6.0 + if above_speed { plate_h + 6.0 } else { 0.0 };
+    let plate = commands.spawn((GrabPlate, Visibility::Hidden, Node { top: Val::Auto, bottom: px(lift, c.s), ..c.abs(bar_right + 6.0, 0.0, Vec2::new(w, h)) }, ChildOf(root))).id();
+    if let Some(back) = crate::sprites::slice(c.assets, "tooltip", c.hud.skin, "nocursor") {
+        commands.spawn((back, c.abs(b / 2.0, (h - plate_h) / 2.0, Vec2::new(w - b / 2.0, plate_h)), ChildOf(plate), Solid, Interaction::None, FocusPolicy::Block));
+    }
+    let (mut img, node) = c.put_box(&art, 0.0, (h - b) / 2.0, Vec2::splat(b));
+    img.image_mode = NodeImageMode::Stretch;
+    commands.spawn((GrabButton, img, node, states, ChildOf(plate), Solid, Interaction::None, FocusPolicy::Block));
+    let Some(font) = fonts.and_then(|f| f.0.get("UniversBold14")) else { return };
+    let label = Node { justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..c.abs(b, 0.0, Vec2::new(w - b, h)) };
+    commands.spawn((label, ChildOf(plate))).with_children(|p| {
+        p.spawn(font.text("Grab", c.s, Color::srgb(0.25, 0.12, 0.03)));
+    });
 }
 
 /// Not retail: the game-speed control (only with `SpeedControl`, from the `game-speed` mod), a tooltip-backdrop plate beside the main bar's right end between round slower /

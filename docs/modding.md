@@ -862,7 +862,7 @@ override the top-level ones key by key, and those override the engine defaults b
 | `grab.hold` | 25 | seconds a grip lasts when no boarding starts on the pair (0 = until it snaps or is cancelled) |
 | `grab.cooldown` | 10 | seconds after any grip ends before the arm grabs again |
 | `grab.max_speed` | 8 | largest relative speed (units/s) at which an arm takes hold |
-| `grab.player` | true | ships a person commands grab on their own too (boarding still waits for their Board order) |
+| `grab.player_auto` | false | ships a person commands grab on their own too; off, their arm grabs when they click the Grab icon (shown beside the command bar while an arm can take hold, `arms::Ready`), press the Arm Grab key (T) or pick the enemy menu's Grapple slot, a Grapple order the arm takes instead of a harpoon. Boarding still waits for their Board order |
 | `saw.dps` | 8 | damage per second per saw, dealt in bites as ram damage (difficulty-scaled, on the section nearest the saw) |
 | `saw.bite` | 0.5 | seconds between bites (at least 0.05; damage counts in whole points, so keep `dps * bite` at 1 or more) |
 | `saw.reach` | 2 | gap from the saw's point to a hostile hull that counts as contact |

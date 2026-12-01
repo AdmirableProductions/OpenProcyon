@@ -1,5 +1,5 @@
 {
-  "grab": {"reach": 5.0, "time": 0.5, "hold": 25.0, "cooldown": 10.0, "max_speed": 8.0, "player": true},
+  "grab": {"reach": 5.0, "time": 0.5, "hold": 25.0, "cooldown": 10.0, "max_speed": 8.0, "player_auto": false},
   "saw": {"dps": 8.0, "bite": 0.5, "reach": 2.0},
   "ships": {
     "Ship_Pirate_Galleon": {"arms": [[12.5, -0.7, 0.0]]},

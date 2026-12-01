@@ -119,11 +119,7 @@ fn depth_material(sail: &StandardMaterial) -> SailDepthMaterial {
 /// Whether a ship belongs to the player this machine plays: its mission or fleet owner matches the local player's, or (a world
 /// without a players table) it is the `PlayerShip` or a member of the local fleet. Allies and enemies are never ours.
 fn locally_owned(member: Option<&FleetMember>, mission: Option<&MissionShip>, ours: bool, players: Option<&Players>, fleets: Option<&crate::ship::Fleets>) -> bool {
-    let owner = mission.map(|m| m.owner.clone()).or_else(|| member.map(|m| m.0.clone()));
-    if let Some(p) = players.filter(|p| !p.list.is_empty()) {
-        return owner.map_or(ours, |o| p.list.get(&p.local).is_some_and(|local| local.owner == o));
-    }
-    ours || owner.is_some_and(|o| fleets.is_some_and(|f| f.local == o))
+    crate::commands::local_owns(players, mission.map(|m| &m.owner).or_else(|| member.map(|m| &m.0)), ours, fleets)
 }
 
 /// `SailOpacity` goes on the ship the camera follows (the orbit's focus, else the player's ship) only when that ship belongs to the
@@ -236,6 +232,10 @@ mod tests {
         assert!(locally_owned(Some(&navy), None, false, Some(&players), None), "a secondary of our fleet");
         assert!(!locally_owned(Some(&ally), None, false, Some(&players), None), "an ally");
         assert!(!locally_owned(None, None, false, Some(&players), None), "a ship with no owner");
+        let fleets = crate::ship::Fleets { groups: Default::default(), local: "Navy".into(), selected: None, bar_open: false, commands_open: false };
+        assert!(crate::commands::local_owns(None, None, true, None), "no table: the player ship");
+        assert!(crate::commands::local_owns(None, Some(&navy.0), false, Some(&fleets)), "no table: a member of the local fleet");
+        assert!(!crate::commands::local_owns(None, Some(&navy.0), false, None), "no table and no local fleet");
     }
 
     #[test]

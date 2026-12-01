@@ -152,6 +152,15 @@ pub fn humans(world: &World) -> Vec<(PlayerId, crate::names::Owner)> {
     fleet_of(world, local).map(|owner| (local, owner)).into_iter().collect()
 }
 
+/// Whether a ship belongs to the player this machine plays: its mission or fleet owner matches the local player's, or (a world
+/// without a players table) it is the `PlayerShip` or a member of the local fleet. Allies and enemies are never ours.
+pub fn local_owns(players: Option<&Players>, owner: Option<&crate::names::Owner>, ours: bool, fleets: Option<&crate::ship::Fleets>) -> bool {
+    if let Some(p) = players.filter(|p| !p.list.is_empty()) {
+        return owner.map_or(ours, |o| p.list.get(&p.local).is_some_and(|local| &local.owner == o));
+    }
+    ours || owner.is_some_and(|o| fleets.is_some_and(|f| &f.local == o))
+}
+
 /// An engine order: a step up or down the dial (the speed keys) or straight to one setting (the dial, its tabs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {

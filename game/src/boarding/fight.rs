@@ -367,8 +367,7 @@ pub(super) fn settled(
 /// crew lines are spoken only for the local player's ships (#719); cosmetic, nothing in the simulation reads it. Without a players table
 /// (unit tests) nobody's.
 fn local_owns(players: Option<&crate::commands::Players>, ms: Option<&MissionShip>, member: Option<&crate::ship::FleetMember>) -> bool {
-    let Some(local) = players.and_then(|p| p.list.get(&p.local)) else { return false };
-    ms.map(|m| &m.owner).or(member.map(|m| &m.0)) == Some(&local.owner)
+    crate::commands::local_owns(players, ms.map(|m| &m.owner).or(member.map(|m| &m.0)), false, None)
 }
 
 #[cfg(test)]

@@ -50,6 +50,18 @@ impl Shell {
     pub fn class_and_velocity(&self) -> (&str, Vec3) {
         (&self.bullet, self.vel)
     }
+    pub fn age(&self) -> f32 {
+        self.age
+    }
+    pub fn lifetime(&self) -> f32 {
+        self.lifetime
+    }
+    pub fn shooter(&self) -> Entity {
+        self.shooter
+    }
+    pub fn target(&self) -> Option<Entity> {
+        self.target
+    }
 }
 
 /// Core damage of one hit on a destroyed vital section: `roll` x (sum of core% over destroyed vital sections) / 100.

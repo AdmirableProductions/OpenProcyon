@@ -352,7 +352,7 @@ pub(super) fn fire(
     fxl: Res<FxLib>,
     mut manual_fire: Query<&mut ManualFire>,
     look: Res<Look>,
-    (mut rng, spawn_order, mut start): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>, crate::scenario::BattleStart),
+    (mut rng, spawn_order, mut start, accuracy): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>, crate::scenario::BattleStart, Option<Res<AccuracyOn>>),
     mut sfx: MessageWriter<Sfx>,
     mut fired: MessageWriter<Fired>,
     objects: Query<
@@ -782,6 +782,7 @@ pub(super) fn fire(
                         base: false,
                         ricochet: band(gun, distance, gun.ricochet),
                         ours: table.friendly(ship.side),
+                        accuracy: accuracy_sample(accuracy.as_deref(), factor(), state.dev, distance, origin, aim_dir),
                     };
                     launch_shell(
                         &mut commands,
@@ -867,6 +868,28 @@ pub(super) struct Launch {
     pub(super) ricochet: f32,
     /// Fired from the local player's side of the alliance table (`alliance::Viewer`): drawn as friendly shells. Presentation only.
     pub(super) ours: bool,
+    /// Not retail: filled only when `PROCYON_ACCURACY` is on; ignored by the shot itself.
+    pub(super) accuracy: Option<AccuracyShot>,
+}
+
+/// Not retail: present only when `PROCYON_ACCURACY` is set. Attaching a sample does not change the shot.
+#[derive(Resource)]
+pub struct AccuracyOn;
+
+/// Not retail: the aim sample of one shell, attached only when [`AccuracyOn`] is present. Ignored by flight and hits.
+#[derive(Component, Clone, Copy)]
+pub struct AccuracyShot {
+    pub factor: f32,
+    pub deviation: f32,
+    pub range: f32,
+    pub origin: Vec3,
+    pub muzzle: Vec3,
+    pub aim_dir: Vec3,
+    pub vel: Vec3,
+}
+
+fn accuracy_sample(on: Option<&AccuracyOn>, factor: f32, deviation: f32, range: f32, origin: Vec3, aim_dir: Vec3) -> Option<AccuracyShot> {
+    on.map(|_| AccuracyShot { factor, deviation, range, origin, muzzle: origin, aim_dir, vel: Vec3::ZERO })
 }
 
 /// A muzzle's world pose from the simulation's own transforms: the gun parts' local poses up to the ship or base (`root`, its pose this
@@ -940,6 +963,11 @@ pub(super) fn launch_shell(
             stf,
         ))
         .id();
+    if let Some(mut sample) = shot.accuracy {
+        sample.muzzle = from;
+        sample.vel = vel;
+        commands.entity(shell).insert(sample);
+    }
     if let Some((name, vol, max)) = &b.travel_snd {
         commands.entity(shell).insert(crate::audio::Travel { name: name.clone(), vol: *vol, max: *max });
     }
@@ -977,7 +1005,7 @@ pub(super) fn base_fire(
     lib: Res<Library>,
     fxl: Res<FxLib>,
     look: Res<Look>,
-    (mut rng, spawn_order): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>),
+    (mut rng, spawn_order, accuracy): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>, Option<Res<AccuracyOn>>),
     mut sfx: MessageWriter<Sfx>,
     mut fired: MessageWriter<Fired>,
     (campaign, table): (Option<Res<crate::campaign::Mission>>, crate::alliance::Viewer),
@@ -1062,6 +1090,7 @@ pub(super) fn base_fire(
                         base: true,
                         ricochet: band(gun, distance, gun.ricochet),
                         ours: table.friendly(side),
+                        accuracy: accuracy_sample(accuracy.as_deref(), island.map_or(0.5, |i| i.accuracy), state.dev, distance, origin, aim_dir),
                         ..default()
                     };
                     let muzzle_transform = muzzle_pose(muzzle, tf, &parts, &globals);
@@ -1438,5 +1467,87 @@ mod muzzle_tests {
         app.world_mut().get_mut::<Transform>(ship).unwrap().translation.x += 4.0;
         let stale = app.world().get::<GlobalTransform>(muzzle).unwrap().translation();
         assert!((pose(&mut app) - stale - Vec3::X * 4.0).length() < 1e-4, "follows the ship's tick pose");
+    }
+}
+
+#[cfg(test)]
+mod lead_flight_tests {
+    use super::*;
+
+    const DT: f32 = 0.033;
+
+    /// The same integrator as `shells` (velocity first, then position). Returns the closest approach
+    /// of the shell to a target that starts at `target` and moves at `target_vel`.
+    fn closest(mut p: Vec3, mut vel: Vec3, g: f32, mut target: Vec3, target_vel: Vec3, life: f32) -> (f32, Vec3, Vec3) {
+        let mut best = p.distance(target);
+        let mut best_at = p;
+        let mut best_target = target;
+        let mut t = 0.0;
+        while t < life {
+            vel.y -= g * DT;
+            let p1 = p + vel * DT;
+            target += target_vel * DT;
+            let d = p1 - p;
+            let len2 = d.length_squared();
+            let u = if len2 < 1e-12 { 0.0 } else { ((target - p).dot(d) / len2).clamp(0.0, 1.0) };
+            let point = p + d * u;
+            let dist = point.distance(target);
+            if dist < best {
+                best = dist;
+                best_at = point;
+                best_target = target;
+            }
+            p = p1;
+            t += DT;
+            if p.y < -50.0 {
+                break;
+            }
+        }
+        (best, best_at, best_target)
+    }
+
+    fn heavy_g() -> f32 {
+        40.0 * 40.0 / (std::f32::consts::SQRT_2 * 350.0)
+    }
+
+    fn fire_at(d: Vec3, target_vel: Vec3, speed: f32, g: f32) -> (f32, Vec3, Vec3) {
+        let led = aim_offset(d, target_vel, speed, false);
+        let dir = aim(led, speed, g);
+        closest(Vec3::ZERO, dir * speed, g, d, target_vel, 30.0)
+    }
+
+    #[test]
+    fn a_stationary_target_is_reached_by_a_zero_deviation_heavy_cannon() {
+        let (miss, _, _) = fire_at(Vec3::new(150.0, 0.0, 0.0), Vec3::ZERO, 40.0, heavy_g());
+        assert!(miss < 0.5, "integrator or aim error is {miss}, expected a hit on a still target");
+    }
+
+    #[test]
+    fn a_crossing_target_at_effective_range_is_under_led_by_well_under_a_hull_beam() {
+        // First-order lead (no gravity term), 8 units/s across a 150-unit shot: the documented retail
+        // method, measured here so a later change in aim or gravity shows up. A Navy hull's beam is
+        // several units; a miss this small is not "going wide" on its own.
+        let vel = Vec3::new(0.0, 0.0, 8.0);
+        let (miss, at, target) = fire_at(Vec3::new(150.0, 0.0, 0.0), vel, 40.0, heavy_g());
+        let along = (at - target).dot(vel.normalize());
+        assert!(miss < 2.0, "systematic miss {miss} along {along}");
+        assert!(along < 0.5, "should not over-lead; along {along}, miss {miss}");
+    }
+
+    #[test]
+    fn a_crossing_target_at_long_range_picks_up_a_few_units_of_under_lead() {
+        let vel = Vec3::new(0.0, 0.0, 8.0);
+        let (miss, at, target) = fire_at(Vec3::new(270.0, 0.0, 0.0), vel, 40.0, heavy_g());
+        let along = (at - target).dot(vel.normalize());
+        assert!(miss < 8.0, "systematic miss {miss} along {along}");
+        assert!(along <= 0.0, "gravity + one-step lead should not over-lead; along {along}, miss {miss}");
+    }
+
+    #[test]
+    fn a_straight_lancer_shot_has_almost_no_lead_error_at_effective_range() {
+        // Lancers fly straight (g = 0), muzzle 95. First-order lead error is tiny at these speeds.
+        let vel = Vec3::new(0.0, 0.0, 8.0);
+        let (miss, _, _) = fire_at(Vec3::new(150.0, 0.0, 0.0), vel, 95.0, 0.0);
+        assert!(miss < 0.5, "zero-gravity first-order lead miss is {miss}");
     }
 }

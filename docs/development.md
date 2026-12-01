@@ -50,6 +50,9 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    the map's `map.json`. Ships and shells are numbered by creation order (`SpawnIndex`) and `gt` restarts at 0 when a battle restarts,
    so two runs compare row by row. Every battle logs `battle seed N`; `--seed N` or `PROCYON_SEED=N` replays it (`combat::SimRng`,
    docs/re/tick.md).
+   `PROCYON_ACCURACY=<file.csv>` (`smoke/accuracy.rs`, Not retail, off by default) logs each shell's closest approach to its target
+   when the shell ends, and rewrites `<file>.summary.txt` after every row (hit rate, mean/median miss, along/across/vertical miss,
+   by bullet). A value of `1` writes `local/accuracy.csv`. It does not change how guns aim or how shells fly.
    `PROCYON_COMMANDS=<file.jsonl>` records the player's orders (`commands.rs`, so far engine orders, target picks, move, plotted-course and cancel orders, the right-click menu's Stop, Hold, Cloak, Dock, Tow, Board and Grapple, a left-click dock, Backspace's dock and grapple cancels, the Fleet Commands formations, attack and cease fire, P, panic fire, indirect shots, a gun-bank click's single volley, a click on an enemy with auto fire off and auto fire on/off), and
    `--replay <file.jsonl>` plays them back with the same scenario arguments, seed and mods (the game names any that differ), also
    from a normal play session: the log keeps each frame's game-time advance and tick count, the replay feeds those to the clock, so

@@ -1,4 +1,5 @@
 //! Scripted wiring checks; these are not substitutes for manual gameplay validation.
+mod accuracy;
 pub mod autopilot;
 mod fleet;
 mod lifeboats;
@@ -66,6 +67,7 @@ scripts! {
 pub fn plugin(app: &mut App) {
     report::plugin(app);
     trace::plugin(app);
+    accuracy::plugin(app);
     app.add_systems(PreUpdate, fleet::fleet_smoke.after(bevy::ui::UiSystems::Focus).before(crate::panels::hud_input))
         .add_systems(PreUpdate, lifeboats::smoke.after(bevy::ui::UiSystems::Focus))
         .add_systems(Update, (shells::shells, animals, stormflash, allstop, fire, impacts, console, orders::orders, waiting_screen));

@@ -127,6 +127,8 @@ pub enum Act {
     ArmGrab,
     /// Not retail: stows or unstows the command ship's saws (`pirate_grapple` mod, `arms.rs`), only while its Saws icon shows.
     SawToggle,
+    /// Not retail: lets go of the command ship's arm grip (`pirate_grapple` mod, `arms.rs`), only while its Retract icon shows.
+    ArmRetract,
 }
 
 /// Retail list order. `Secondary(n)` rows are generated; see `table()`.
@@ -161,6 +163,7 @@ fn table() -> Vec<(Act, String, KeyCode)> {
         (Act::Console, "Open Developer Console".into(), Backquote),
         (Act::ArmGrab, "Arm Grab (mods)".into(), KeyT),
         (Act::SawToggle, "Saws On / Off (mods)".into(), KeyY),
+        (Act::ArmRetract, "Arm Retract (mods)".into(), KeyU),
     ]);
     t
 }
@@ -239,7 +242,7 @@ mod tests {
     #[test]
     fn defaults_are_unique_and_named() {
         let b = Bindings::default();
-        assert_eq!(b.rows.len(), 33);
+        assert_eq!(b.rows.len(), 34);
         for r in &b.rows {
             assert!(bindable(r.2), "{}", r.1);
             assert_eq!(b.rows.iter().filter(|o| o.2 == r.2).count(), 1, "{}", r.1);

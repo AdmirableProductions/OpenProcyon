@@ -807,15 +807,17 @@ fn commands_window(commands: &mut Commands, c: &Ctx, root: Entity, screen_w: f32
     }
 }
 
-/// Not retail: the arm Grab icon and the Saws icon (only with `arms::Arms`, from the `pirate_grapple` mod): the options menu's
+/// Not retail: the arm Grab icon (Retract in its place while the arm holds) and the Saws icon (only with `arms::Arms`, from the `pirate_grapple` mod): the options menu's
 /// Grapple art and "Grab", and its Stop art and the saws' state, on tooltip plates beside the main bar's right end (above the
 /// game-speed plate when there is one, the Saws plate above the Grab plate). The Grab plate shows only while the command ship's arm
 /// can take hold of a ship (`arms::grab_button`), the Saws plate while it has saws (`arms::saw_button`); those act on the clicks.
 fn grab_plate(commands: &mut Commands, c: &Ctx, fonts: Option<&crate::sprites::Fonts>, root: Entity, bar_right: f32, above_speed: bool) {
-    use crate::arms::{GrabButton, GrabPlate, SawButton, SawLabel, SawPlate};
+    use crate::arms::{GrabButton, GrabPlate, RetractButton, RetractPlate, SawButton, SawLabel, SawPlate};
     let plate_h = c.size_of("ToolTipBackdrop_Center").y;
     let lift = 6.0 + if above_speed { plate_h + 6.0 } else { 0.0 };
     mod_plate(commands, c, fonts, root, (bar_right, lift), "OPTIONS_MENU_BUTTON_GRAPPLE_START", (GrabPlate, GrabButton, ()), "Grab");
+    // Retract takes the Grab plate's place: one shows while the arm can grab, the other while it holds.
+    mod_plate(commands, c, fonts, root, (bar_right, lift), "OPTIONS_MENU_BUTTON_GRAPPLE_STOP", (RetractPlate, RetractButton, ()), "Retract");
     let up = lift + plate_h.max(36.0) + 6.0;
     mod_plate(commands, c, fonts, root, (bar_right, up), "OPTIONS_MENU_BUTTON_STOP", (SawPlate, SawButton, SawLabel), "Saws on");
 }

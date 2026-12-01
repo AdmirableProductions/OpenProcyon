@@ -229,7 +229,9 @@ pub(super) fn fights(
         let alive = |h: Option<&Health>| h.is_none_or(|h| !h.destroyed);
         let hostile = hostile_pair(&table, thing_side(&table, bi.1, bi.6, bi.7), thing_side(&table, ti.1, ti.6, ti.7));
         let joined = ti.1.is_none() || grapples.iter().any(|(_, g)| g.flight <= 0.0 && ((g.grappler == b && g.target == t) || (g.grappler == t && g.target == b)));
-        let near = in_range(&lib, &(bi.0, bi.1, bi.2), &(ti.0, ti.1, ti.2), &ti.3.points);
+        // Not retail: an arm's settled dock (`Grapple::docked`) holds the hulls together and moving as one, whatever their engines say.
+        let docked = grapples.iter().any(|(_, g)| g.docked() && ((g.grappler == b && g.target == t) || (g.grappler == t && g.target == b)));
+        let near = docked || in_range(&lib, &(bi.0, bi.1, bi.2), &(ti.0, ti.1, ti.2), &ti.3.points);
         if !alive(bi.4) || !alive(ti.4) || !hostile || !joined || (f.live && !near) {
             let (surface, rel) =
                 (bi.0.translation.distance(ti.0.translation) - radius(&lib, bi.1) - radius(&lib, ti.1), (velocity(&(bi.0, bi.1, bi.2)) - velocity(&(ti.0, ti.1, ti.2))).length());

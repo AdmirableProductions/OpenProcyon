@@ -282,6 +282,7 @@ pub(super) fn winch_pull(time: Res<Time>, lib: Res<Library>, mut hooks: Query<&m
             });
             let goal = alongside(&lib.classes[a.class], &lib.classes[b.class], arm, &rel, dock.standoff);
             let next = ease_pose(&rel, &goal, dock.speed * dt, dock.turn.to_radians() * dt);
+            dock.settled = next.translation.distance(goal.translation) < 1e-3 && next.rotation.angle_between(goal.rotation) < 1e-3;
             dock.rel = Some(next);
             btf.translation = atf.translation + atf.rotation * next.translation;
             btf.rotation = atf.rotation * next.rotation;

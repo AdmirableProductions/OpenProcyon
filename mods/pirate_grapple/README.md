@@ -9,7 +9,10 @@ Not in the original game. A gameplay mod, unticked by default (Mods screen, cate
   (the Grapple button's stop) like a harpoon's, and it does not use up a harpoon. While it holds, the
   ship can board: a computer captain boards by its usual roll, a player with the Board order. An arm holds one ship at a
   time; with no boarding started it lets go after `grab.hold` (25 s), and it grabs again only `grab.cooldown` (10 s) after
-  any grip ends. With `grab.player` false, ships a person commands never grab on their own.
+  any grip ends. Computer pirates grab on their own. A ship you command grabs only when you ask: while its arm can take
+  hold of a ship, a **Grab** icon (the Grapple button art with "Grab") shows beside the right end of the command bar;
+  click it, press **T** (rebindable as "Arm Grab (mods)" in Controls) or use the Grapple slot of the enemy's right-click
+  menu. `grab.player_auto: true` makes your ships grab on their own too.
 - **Saws** (Pirate Carrack, Schooner, Fast Attack): while a hostile hull is within `saw.reach` (2 units) of a saw, every
   `saw.bite` (0.5 s) it takes `saw.dps * saw.bite` (4) contact damage on its section nearest the saw, scaled by difficulty
   like a ram. Each saw cuts on its own: a ship with two saws in contact deals twice that.

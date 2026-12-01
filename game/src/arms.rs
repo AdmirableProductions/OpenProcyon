@@ -33,12 +33,13 @@ pub struct Grab {
     pub cooldown: f32,
     /// Largest relative speed (units/s) at which an arm can take hold.
     pub max_speed: f32,
-    /// Whether ships a person commands grab too (boarding still waits for their Board order).
-    pub player: bool,
+    /// Whether ships a person commands grab on their own too; off, they grab when the player clicks the Grab icon (or presses its
+    /// key, or the menu's Grapple slot) while an arm can take hold. Boarding still waits for their Board order.
+    pub player_auto: bool,
 }
 impl Default for Grab {
     fn default() -> Self {
-        Grab { reach: 5.0, time: 0.5, hold: 25.0, cooldown: 10.0, max_speed: 8.0, player: true }
+        Grab { reach: 5.0, time: 0.5, hold: 25.0, cooldown: 10.0, max_speed: 8.0, player_auto: false }
     }
 }
 /// What a saw does in contact.
@@ -80,7 +81,7 @@ fn grab_of(v: &Value, d: &Grab) -> Grab {
         hold: num(&v["hold"], d.hold).max(0.0),
         cooldown: num(&v["cooldown"], d.cooldown).max(0.0),
         max_speed: num(&v["max_speed"], d.max_speed).max(0.0),
-        player: v["player"].as_bool().unwrap_or(d.player),
+        player_auto: v["player_auto"].as_bool().or_else(|| v["player"].as_bool()).unwrap_or(d.player_auto),
     }
 }
 fn saw_of(v: &Value, d: &Saw) -> Saw {
@@ -149,11 +150,27 @@ fn works(class: &Class, health: &Health, local: Vec3) -> bool {
 /// The ship to grab among `(ship, gap)` within `reach`: the captain's `preferred` target when it is one of them, else the nearest
 /// (the first in the given order on a tie).
 pub fn pick(cands: impl IntoIterator<Item = (Entity, f32)>, reach: f32, preferred: Option<Entity>) -> Option<Entity> {
-    let near: Vec<(Entity, f32)> = cands.into_iter().filter(|c| c.1 <= reach).collect();
-    if let Some(p) = preferred.filter(|p| near.iter().any(|c| c.0 == *p)) {
-        return Some(p);
+    rank(cands, reach, preferred).first().copied()
+}
+/// Every ship of `cands` within `reach`, in grab order: `preferred` first, then by gap (the given order on a tie).
+pub fn rank(cands: impl IntoIterator<Item = (Entity, f32)>, reach: f32, preferred: Option<Entity>) -> Vec<Entity> {
+    let mut near: Vec<(Entity, f32)> = cands.into_iter().filter(|c| c.1 <= reach).collect();
+    near.sort_by(|a, b| (Some(b.0) == preferred).cmp(&(Some(a.0) == preferred)).then(a.1.total_cmp(&b.1)));
+    near.into_iter().map(|c| c.0).collect()
+}
+
+/// The (ship, target) pairs whose arm could take hold this tick, in grab order per ship: what the Grab icon, its key and the menu's
+/// Grapple slot offer, and the targets a Grapple order leaves to the arm instead of a harpoon.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct Ready(pub Vec<(Entity, Entity)>);
+impl Ready {
+    pub fn can(&self, ship: Entity, target: Entity) -> bool {
+        self.0.contains(&(ship, target))
     }
-    near.iter().fold(None, |best: Option<(Entity, f32)>, c| if best.is_none_or(|b| c.1 < b.1) { Some(*c) } else { best }).map(|c| c.0)
+    /// The first ship `ship`'s arms would take.
+    pub fn first(&self, ship: Entity) -> Option<Entity> {
+        self.0.iter().find(|p| p.0 == ship).map(|p| p.1)
+    }
 }
 /// A saw's clock after `dt` more seconds in contact: (the clock, bites due). Out of contact the clock is 0, so the first bite
 /// comes `bite` seconds after contact.
@@ -208,11 +225,20 @@ fn tick(
     fights: Query<(Entity, &Boarding)>,
     mut cues: Query<&mut Cue>,
     mut rams: MessageWriter<crate::collision::Ram>,
-    mut state: Local<HashMap<Entity, State>>,
+    (mut state, mut ready, mut asks): (Local<HashMap<Entity, State>>, ResMut<Ready>, MessageReader<crate::boarding::BoardMsg>),
 ) {
     if start.is_new() {
         state.clear();
     }
+    // Grapple orders (the Grab icon, its key, the menu's Grapple slot) for ships whose arm could take the target.
+    let asked: Vec<(Entity, Entity)> = asks
+        .read()
+        .filter_map(|m| match *m {
+            crate::boarding::BoardMsg::Grapple { grappler, target } => Some((grappler, target)),
+            _ => None,
+        })
+        .collect();
+    ready.0.clear();
     let dt = time.delta_secs();
     let all = crate::scenario::in_spawn_order(&order, ships.iter(), |s| s.0);
     for &(e, ship, tf, health, ms, pilot, human, slot, drift) in &all {
@@ -247,7 +273,7 @@ fn tick(
                     st.had = false;
                 }
                 st.held = 0.0;
-                if st.cooldown <= 0.0 && !tips.is_empty() && (!human || kit.grab.player) {
+                if st.cooldown <= 0.0 && !tips.is_empty() {
                     let v = velocity(tf, ship, drift);
                     let preferred = slot.and_then(crate::ship::TargetSlot::target);
                     // Per hostile, boardable, slow enough ship: its gap to the nearest working grip point, and that point.
@@ -268,7 +294,14 @@ fn tick(
                             cands.push((t, gap, tip));
                         }
                     }
-                    if let Some(t) = pick(cands.iter().map(|c| (c.0, c.1)), kit.grab.reach, preferred) {
+                    let ranked = rank(cands.iter().map(|c| (c.0, c.1)), kit.grab.reach, preferred);
+                    // A computer captain grabs on its own; a person's command ship when they ask (or with `player_auto`).
+                    let auto = !human || kit.grab.player_auto;
+                    let chosen = if auto { ranked.first().copied() } else { ranked.iter().copied().find(|t| asked.contains(&(e, *t))) };
+                    if chosen.is_none() {
+                        ready.0.extend(ranked.iter().map(|t| (e, *t)));
+                    }
+                    if let Some(t) = chosen {
                         let tip = cands.iter().find(|c| c.0 == t).map_or(Vec3::ZERO, |c| c.2);
                         info!("arms: {e} grabs {t}");
                         commands.spawn(Grapple::arm_grip(e, t, kit.grab.time.max(0.05), tip));
@@ -314,10 +347,42 @@ fn tick(
     }
 }
 
+/// The Grab icon (a view draws it with this marker; `GrabPlate` on what it shows and hides).
+#[derive(Component)]
+pub struct GrabButton;
+#[derive(Component)]
+pub struct GrabPlate;
+
+/// The Grab icon shows while the command ship's arm can take hold of a ship (`Ready`); a click on it or the Arm Grab key orders the
+/// grab, a Grapple order on that ship (`commands`, so it reaches every machine in a network game).
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn grab_button(
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    binds: Option<Res<crate::bindings::Bindings>>,
+    ready: Res<Ready>,
+    me: Query<Entity, With<crate::ship::PlayerShip>>,
+    buttons: Query<&Interaction, With<GrabButton>>,
+    mut plates: Query<&mut Visibility, With<GrabPlate>>,
+    mut orders: crate::commands::Orders,
+) {
+    let offer = me.single().ok().and_then(|m| ready.first(m).map(|t| (m, t)));
+    for mut v in &mut plates {
+        v.set_if_neq(if offer.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+    }
+    let Some((ship, target)) = offer else { return };
+    let clicked = mouse.just_pressed(MouseButton::Left) && buttons.iter().any(crate::pointer::over);
+    let key = binds.is_some_and(|b| b.just_pressed(&keys, crate::bindings::Act::ArmGrab));
+    if clicked || key {
+        orders.send(crate::commands::Kind::Grapple { ship, target: Some(target) });
+    }
+}
+
 pub fn plugin(app: &mut App) {
     if let Some(arms) = Arms::load(crate::assets_dir()) {
-        app.insert_resource(arms);
+        app.insert_resource(arms).init_resource::<Ready>();
         app.add_systems(FixedUpdate, tick.in_set(crate::battle::Step::AlwaysOn).in_set(crate::battle::BattleActive));
+        app.add_systems(Update, grab_button.in_set(crate::battle::BattleActive));
     }
 }
 
@@ -328,7 +393,7 @@ mod tests {
     #[test]
     fn the_file_parses_with_mirrored_points_and_per_ship_numbers() {
         let arms = Arms::parse(&serde_json::json!({
-            "grab": {"reach": 4, "player": false},
+            "grab": {"reach": 4, "player_auto": true},
             "saw": {"dps": 10},
             "ships": {
                 "Ship_A": {"arms": [[5, 1, 2]], "saws": [[3, 0, 0], "bad"], "saw": {"bite": 1}},
@@ -338,7 +403,7 @@ mod tests {
         let a = &arms.ships["Ship_A"];
         assert_eq!(a.arms, vec![Vec3::new(5.0, 2.0, -1.0), Vec3::new(-5.0, 2.0, -1.0)], "model (x, y, z) is Bevy (x, z, -y), and its port copy");
         assert_eq!(a.saws.len(), 2, "the bad point is left out");
-        assert_eq!((a.grab.reach, a.grab.player, a.grab.time), (4.0, false, Grab::default().time));
+        assert_eq!((a.grab.reach, a.grab.player_auto, a.grab.time), (4.0, true, Grab::default().time));
         assert_eq!((a.saw.dps, a.saw.bite, a.saw.reach), (10.0, 1.0, Saw::default().reach));
         let b = &arms.ships["Ship_B"];
         assert_eq!(b.arms.len(), 1, "a point on the keel has no copy");
@@ -417,6 +482,8 @@ mod tests {
         app.init_resource::<Time>()
             .init_resource::<Cuts>()
             .add_message::<crate::collision::Ram>()
+            .add_message::<crate::boarding::BoardMsg>()
+            .init_resource::<Ready>()
             .insert_resource(Library {
                 classes: vec![class, Class { name: "Ship_Plain".into(), sections: vec![hull()], ..crate::fixed_tests::synthetic_class() }],
                 guns: default(),
@@ -443,5 +510,44 @@ mod tests {
         step(&mut app, 0.3);
         assert_eq!(app.world().get::<Cue>(me).map(|c| c.saw), Some(false), "out of reach, the saw idles");
         assert_eq!(app.world().resource::<Cuts>().0.len(), 1);
+    }
+
+    #[test]
+    fn a_players_command_ship_grabs_only_when_asked_and_offers_the_grab_meanwhile() {
+        use crate::data::Section;
+        let hull = || Section { min: Vec3::new(-2.0, 0.0, -2.0), max: Vec3::new(2.0, 2.0, 2.0), ..default() };
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .add_message::<crate::collision::Ram>()
+            .add_message::<crate::boarding::BoardMsg>()
+            .init_resource::<Ready>()
+            .insert_resource(Library {
+                classes: vec![
+                    Class { name: "Ship_Arms".into(), sections: vec![hull()], ..crate::fixed_tests::synthetic_class() },
+                    Class { name: "Ship_Plain".into(), sections: vec![hull()], ..crate::fixed_tests::synthetic_class() },
+                ],
+                guns: default(),
+                bullets: default(),
+                names: default(),
+                clips: default(),
+            })
+            .insert_resource(Arms::parse(&serde_json::json!({"ships": {"Ship_Arms": {"arms": [[3, 0, 1]]}}})))
+            .add_systems(Update, tick);
+        let body = |class, side, x: f32| (Ship::new(class, side), Transform::from_xyz(x, 0.0, 0.0), Health { sections: vec![50.0], core: 50.0, destroyed: false });
+        let me = app.world_mut().spawn((body(0, crate::Side::Player, 0.0), crate::commands::Commander(crate::commands::PlayerId(0)))).id();
+        let foe = app.world_mut().spawn((body(1, crate::Side::Enemy, 6.0), Boardable::ship("Ship_Plain", crate::boarding::Skill::Average, true))).id();
+        let step = |app: &mut App| {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.1));
+            app.update();
+        };
+        let grips = |app: &mut App| app.world_mut().query::<&Grapple>().iter(app.world()).count();
+        step(&mut app);
+        step(&mut app);
+        assert_eq!(grips(&mut app), 0, "a person's ship does not grab on its own");
+        assert_eq!(app.world().resource::<Ready>().first(me), Some(foe), "the Grab icon offers the foe");
+        app.world_mut().write_message(crate::boarding::BoardMsg::Grapple { grappler: me, target: foe });
+        step(&mut app);
+        assert_eq!(grips(&mut app), 1, "asked, the arm takes hold");
+        assert_eq!(app.world().resource::<Ready>().first(me), None, "holding, nothing more to offer");
     }
 }

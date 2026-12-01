@@ -123,6 +123,8 @@ pub enum Act {
     AutoFire,
     /// Not retail: opens the developer console (`rules/console.rs`). F12 always opens it too.
     Console,
+    /// Not retail: the arm grab of the `pirate_grapple` mod (`arms.rs`), only while its Grab icon shows.
+    ArmGrab,
 }
 
 /// Retail list order. `Secondary(n)` rows are generated; see `table()`.
@@ -155,6 +157,7 @@ fn table() -> Vec<(Act, String, KeyCode)> {
         (Act::AttackOnly, "Attack Only Mode".into(), AltLeft),
         (Act::AutoFire, "Auto Fire On / Off".into(), KeyA),
         (Act::Console, "Open Developer Console".into(), Backquote),
+        (Act::ArmGrab, "Arm Grab (mods)".into(), KeyT),
     ]);
     t
 }
@@ -233,7 +236,7 @@ mod tests {
     #[test]
     fn defaults_are_unique_and_named() {
         let b = Bindings::default();
-        assert_eq!(b.rows.len(), 31);
+        assert_eq!(b.rows.len(), 32);
         for r in &b.rows {
             assert!(bindable(r.2), "{}", r.1);
             assert_eq!(b.rows.iter().filter(|o| o.2 == r.2).count(), 1, "{}", r.1);

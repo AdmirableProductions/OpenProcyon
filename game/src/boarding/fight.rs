@@ -134,6 +134,7 @@ pub(super) fn handle_messages(
     mut voice: Local<crate::combat::Rng>,
     boarders: Boarders,
     local: Query<Entity, With<PlayerShip>>,
+    arms: Option<Res<crate::arms::Ready>>,
 ) {
     let me = local.single().ok();
     for m in msgs.read() {
@@ -156,6 +157,10 @@ pub(super) fn handle_messages(
                 }
             }
             BoardMsg::Grapple { grappler: g, target } => {
+                // Not retail: an arm that can take hold of the target does it instead of a harpoon (`arms.rs` reads the same order).
+                if arms.as_ref().is_some_and(|r| r.can(g, target)) {
+                    continue;
+                }
                 if g != target && boarders.can_grapple(g) && !boarders.grappling(g, target) && boarders.hostile(g, target) && boarders.ships.contains(target) {
                     commands.entity(g).insert(GrappleOrder(target));
                 }

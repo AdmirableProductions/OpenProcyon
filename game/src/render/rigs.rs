@@ -68,6 +68,10 @@ pub struct Rigs {
     pub speed: f32,
     /// World units: an enemy hull nearer than this makes arms reach and saws speed up (fully at contact).
     pub react: f32,
+    /// Per second: how fast a gameplay grab's arm stretches to its hold and lets go of it (the ease rate).
+    pub extend: f32,
+    /// Degrees: the most a grabbing arm joint turns from its modelled pose to reach the held point.
+    pub grip_limit: f32,
     /// Per ship (class name or retail scene name): its parts.
     pub ships: HashMap<String, Vec<Part>>,
 }
@@ -158,7 +162,14 @@ pub fn parse(v: &Value) -> Option<Rigs> {
             ships.insert(ship.clone(), parts);
         }
     }
-    Some(Rigs { sway: num(&v["sway"], 1.0).max(0.0), speed: num(&v["speed"], 1.0).max(0.0), react: num(&v["react"], 40.0).max(0.0), ships })
+    Some(Rigs {
+        sway: num(&v["sway"], 1.0).max(0.0),
+        speed: num(&v["speed"], 1.0).max(0.0),
+        react: num(&v["react"], 40.0).max(0.0),
+        extend: num(&v["extend"], 6.0).max(0.1),
+        grip_limit: num(&v["grip_limit"], 75.0).clamp(0.0, 180.0),
+        ships,
+    })
 }
 
 impl Rigs {
@@ -499,7 +510,7 @@ fn drive(
     lib: Option<Res<crate::combat::Library>>,
     table: crate::alliance::Hostility,
     ships: Query<(Entity, &Ship, &GlobalTransform, Option<&crate::combat::Health>)>,
-    mut joints: Query<(&mut Transform, &mut Joint)>,
+    mut joints: Query<(Entity, &mut Transform, &mut Joint, &GlobalTransform)>,
     cues: Query<&crate::arms::Cue>,
 ) {
     let (Some(rigs), Some(lib)) = (&look.rigs, lib) else { return };
@@ -512,7 +523,9 @@ fn drive(
     let live: Vec<(Entity, &Ship, &GlobalTransform)> = ships.iter().filter(|s| s.3.is_none_or(|h| !h.destroyed)).map(|s| (s.0, s.1, s.2)).collect();
     let near = closeness(&lib, &table, &live, rigs.react);
     let ease = 1.0 - bevy::math::ops::exp(-6.0 * dt);
-    for (mut tf, mut j) in &mut joints {
+    let stretch = 1.0 - bevy::math::ops::exp(-rigs.extend * dt);
+    let goals = if on { hold_goals(&lib, rigs, &ships, &joints, &cues) } else { HashMap::new() };
+    for (e, mut tf, mut j, _) in &mut joints {
         let Ok((_, ship, _, health)) = ships.get(j.ship) else { continue };
         if health.is_some_and(|h| h.destroyed) {
             continue;
@@ -537,6 +550,12 @@ fn drive(
                 let a = (j.angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
                 a * (1.0 - ease)
             }
+            (Kind::Arm, true) if let Some(goal) = goals.get(&e) => j.angle + (goal - j.angle) * stretch,
+            (Kind::Claw, true) if let Some((_, _, bitten)) = cue.hold[usize::from(!j.starboard)] => {
+                // Wide open on the way in, shut on the hull once the grab bites.
+                let open = if bitten { 0.0 } else { 1.0 };
+                j.angle + ((part.swing * rigs.sway * open).to_radians() - j.angle) * stretch
+            }
             (Kind::Arm, true) => j.angle + ((part.swing * rigs.sway * cycle(part.period) + part.reach * side).to_radians() - j.angle) * ease,
             (Kind::Claw, true) => {
                 let open = if grip { 0.0 } else { 0.5 + 0.5 * cycle(part.period / (1.0 + 2.0 * side)) };
@@ -546,6 +565,59 @@ fn drive(
         };
         tf.rotation = Quat::from_axis_angle(j.axis, j.angle);
     }
+}
+
+/// Where each arm joint of a holding chain turns to: per held side (`arms::Cue::hold`), the claw nearest the held point and the arm
+/// joints above it each take a share of one cyclic-coordinate step that swings the claw's pivot onto the point (last frame's globals;
+/// it settles over a few frames as both ships move), limited to `grip_limit` from the modelled pose.
+#[allow(clippy::type_complexity)]
+fn hold_goals(
+    lib: &crate::combat::Library,
+    rigs: &Rigs,
+    ships: &Query<(Entity, &Ship, &GlobalTransform, Option<&crate::combat::Health>)>,
+    joints: &Query<(Entity, &mut Transform, &mut Joint, &GlobalTransform)>,
+    cues: &Query<&crate::arms::Cue>,
+) -> HashMap<Entity, f32> {
+    let mut goals = HashMap::new();
+    let limit = rigs.grip_limit.to_radians();
+    for (ship_e, ship, _, _) in ships.iter() {
+        let Ok(cue) = cues.get(ship_e) else { continue };
+        let Some(parts) = lib.classes.get(ship.class).and_then(|c| rigs.of(c)) else { continue };
+        for (s, hold) in cue.hold.iter().enumerate() {
+            let Some((target, contact, _)) = *hold else { continue };
+            let Ok((_, _, ttf, _)) = ships.get(target) else { continue };
+            let goal = ttf.transform_point(contact);
+            let starboard = s == 0;
+            let side: Vec<(Entity, &Joint, &GlobalTransform)> = joints.iter().filter(|q| q.2.ship == ship_e && q.2.starboard == starboard).map(|q| (q.0, q.2, q.3)).collect();
+            let kind = |j: &Joint| parts.get(j.def).map(|p| p.kind);
+            let Some(claw) = side.iter().filter(|q| kind(q.1) == Some(Kind::Claw)).min_by(|a, b| a.2.translation().distance(goal).total_cmp(&b.2.translation().distance(goal)))
+            else {
+                continue;
+            };
+            let mut chain = vec![];
+            let mut up = parts.get(claw.1.def).and_then(|p| p.parent);
+            while let Some(def) = up {
+                let Some(q) = side.iter().find(|q| q.1.def == def) else { break };
+                if kind(q.1) == Some(Kind::Arm) {
+                    chain.push(*q);
+                }
+                up = parts.get(def).and_then(|p| p.parent);
+            }
+            let tip = claw.2.translation();
+            let share = 1.0 / chain.len().max(1) as f32;
+            for (e, j, g) in chain {
+                let axis = (g.rotation() * j.axis).normalize_or_zero();
+                let (v1, v2) = (tip - g.translation(), goal - g.translation());
+                let (v1, v2) = (v1 - axis * v1.dot(axis), v2 - axis * v2.dot(axis));
+                if v1.length_squared() < 1e-6 || v2.length_squared() < 1e-6 {
+                    continue;
+                }
+                let turn = bevy::math::ops::atan2(axis.dot(v1.cross(v2)), v1.dot(v2));
+                goals.insert(e, (j.angle + turn * share).clamp(-limit, limit));
+            }
+        }
+    }
+    goals
 }
 
 pub fn plugin(app: &mut App, look: &Look) {

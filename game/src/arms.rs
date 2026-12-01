@@ -39,7 +39,7 @@ pub struct Grab {
 }
 impl Default for Grab {
     fn default() -> Self {
-        Grab { reach: 5.0, time: 0.5, hold: 25.0, cooldown: 10.0, max_speed: 8.0, player_auto: false }
+        Grab { reach: 5.0, time: 0.5, hold: 25.0, cooldown: 10.0, max_speed: 8.0, player_auto: true }
     }
 }
 /// What a saw does in contact.
@@ -51,10 +51,23 @@ pub struct Saw {
     pub bite: f32,
     /// Gap from the saw's point to the other hull's nearest section box that counts as contact.
     pub reach: f32,
+    /// The retail effect a bite throws per hull material (`combat::MATERIALS` key; none = nothing): the effects shells throw.
+    pub fx: Vec<(String, String)>,
+}
+/// Wood splinters as a shell's hit on wood does (`Splintering_Wood`), stone chunks (`Rock_Chunks`), iron sparks (`Metal_Sparks`).
+fn default_fx() -> Vec<(String, String)> {
+    [("Wood", "Splintering_Wood"), ("Reinforced", "Splintering_Wood"), ("Stone", "Rock_Chunks"), ("Iron", "Metal_Sparks")].map(|(m, f)| (m.into(), f.into())).to_vec()
+}
+impl Saw {
+    /// The effect a bite throws on a section of `material` (its material string).
+    pub fn fx_for(&self, material: &str) -> Option<&str> {
+        let key = crate::combat::material_key(material);
+        self.fx.iter().find(|f| f.0 == key).map(|f| f.1.as_str()).filter(|f| !f.is_empty())
+    }
 }
 impl Default for Saw {
     fn default() -> Self {
-        Saw { dps: 8.0, bite: 0.5, reach: 2.0 }
+        Saw { dps: 8.0, bite: 0.5, reach: 2.0, fx: default_fx() }
     }
 }
 /// One ship's arms and saws (Bevy ship frame, both sides) with its own numbers.
@@ -85,7 +98,15 @@ fn grab_of(v: &Value, d: &Grab) -> Grab {
     }
 }
 fn saw_of(v: &Value, d: &Saw) -> Saw {
-    Saw { dps: num(&v["dps"], d.dps).max(0.0), bite: num(&v["bite"], d.bite).max(0.05), reach: num(&v["reach"], d.reach).max(0.0) }
+    let mut fx = d.fx.clone();
+    for (m, f) in v["fx"].as_object().into_iter().flatten() {
+        let f = f.as_str().unwrap_or_default().to_string();
+        match fx.iter_mut().find(|e| e.0 == *m) {
+            Some(e) => e.1 = f,
+            None => fx.push((m.clone(), f)),
+        }
+    }
+    Saw { dps: num(&v["dps"], d.dps).max(0.0), bite: num(&v["bite"], d.bite).max(0.05), reach: num(&v["reach"], d.reach).max(0.0), fx }
 }
 /// Points `[x, y, z]` in the ship-model frame (x starboard, y bow, z up), each with its copy across the keel unless `mirror` is false.
 fn points(v: &Value, mirror: bool) -> Vec<Vec3> {
@@ -133,15 +154,30 @@ impl Arms {
 pub struct Cue {
     pub grip: [bool; 2],
     pub saw: bool,
+    /// Per side (starboard, port): the ship held and the claw's point on its hull (its ship frame), and whether the claw has closed
+    /// (false while the arm is still reaching).
+    pub hold: [Option<(Entity, Vec3, bool)>; 2],
 }
 
 /// Gap from world point `at` to the nearest section box of `class` placed by `tf` (0 inside one); without sections, to its sphere.
 pub fn hull_gap(class: &Class, tf: &Transform, at: Vec3) -> f32 {
+    nearest_hull(class, tf, at).0
+}
+/// `hull_gap` and the nearest hull point itself (in the ship's own frame): where a claw closes.
+pub fn nearest_hull(class: &Class, tf: &Transform, at: Vec3) -> (f32, Vec3) {
     let local = tf.compute_affine().inverse().transform_point3(at);
     if class.sections.is_empty() {
-        return (local.distance(class.sphere.0) - class.sphere.1).max(0.0);
+        let d = local - class.sphere.0;
+        return ((d.length() - class.sphere.1).max(0.0), class.sphere.0 + d.normalize_or_zero() * class.sphere.1.min(d.length()));
     }
-    class.sections.iter().map(|s| (local.clamp(s.min.min(s.max), s.max.max(s.min)) - local).length()).fold(f32::INFINITY, f32::min)
+    class
+        .sections
+        .iter()
+        .map(|s| {
+            let p = local.clamp(s.min.min(s.max), s.max.max(s.min));
+            ((p - local).length(), p)
+        })
+        .fold((f32::INFINITY, local), |a, b| if b.0 < a.0 { b } else { a })
 }
 /// Whether the part at `local` (ship frame) still works: the ship's section nearest it stands.
 fn works(class: &Class, health: &Health, local: Vec3) -> bool {
@@ -221,11 +257,11 @@ fn tick(
     (order, mut start): (Query<&crate::scenario::SpawnIndex>, crate::scenario::BattleStart),
     ships: Query<Captain>,
     boardable: Query<&Boardable>,
-    hooks: Query<(Entity, &Grapple)>,
+    mut hooks: Query<(Entity, &mut Grapple)>,
     fights: Query<(Entity, &Boarding)>,
     mut cues: Query<&mut Cue>,
     mut rams: MessageWriter<crate::collision::Ram>,
-    (mut state, mut ready, mut asks): (Local<HashMap<Entity, State>>, ResMut<Ready>, MessageReader<crate::boarding::BoardMsg>),
+    (mut state, mut ready, mut asks, fxl): (Local<HashMap<Entity, State>>, ResMut<Ready>, MessageReader<crate::boarding::BoardMsg>, Option<Res<crate::fx::FxLib>>),
 ) {
     if start.is_new() {
         state.clear();
@@ -248,23 +284,34 @@ fn tick(
         let st = state.entry(e).or_default();
         let idle = health.destroyed || holds_fire(ms, pilot);
         // Arms.
-        let grip = hooks.iter().find(|(_, g)| g.grappler() == e && g.arm().is_some());
+        let grip = hooks.iter().find(|(_, g)| g.grappler() == e && g.arm().is_some()).map(|(h, g)| (h, g.target(), g.arm().unwrap_or_default(), g.contact(), g.bitten()));
         let tips: Vec<Vec3> = kit.arms.iter().copied().filter(|p| !idle && works(class, health, *p)).collect();
         st.cooldown = (st.cooldown - dt).max(0.0);
         match grip {
-            Some((hook, g)) => {
-                let boarding = fights.iter().any(|(f, b)| (f == e && b.target() == g.target()) || (f == g.target() && b.target() == e));
-                if g.bitten() && !boarding {
+            Some((hook, target, at, contact, bitten)) => {
+                let boarding = fights.iter().any(|(f, b)| (f == e && b.target() == target) || (f == target && b.target() == e));
+                if bitten && !boarding {
                     st.held += dt;
                 }
                 if tips.is_empty() || (kit.grab.hold > 0.0 && st.held > kit.grab.hold) {
-                    info!("arms: {e} lets go of {}", g.target());
+                    info!("arms: {e} lets go of {target}");
                     commands.entity(hook).despawn();
                     st.cooldown = kit.grab.cooldown;
                     st.had = false;
                 } else {
-                    cue.grip[usize::from(g.arm().is_some_and(|p| p.x < 0.0))] = true;
+                    let side = usize::from(at.x < 0.0);
+                    cue.grip[side] = true;
+                    cue.hold[side] = contact.map(|c| (target, c, bitten));
                     st.had = true;
+                    // The claw holds the hull: the hulls stay no further apart than the arm reaches (the line shortens, never grows).
+                    if let (Some(c), Some(o)) = (contact, all.iter().find(|o| o.0 == target)) {
+                        let gap = tf.transform_point(at).distance(o.2.transform_point(c));
+                        if gap > kit.grab.reach
+                            && let Ok((_, mut g)) = hooks.get_mut(hook)
+                        {
+                            g.hold_within(tf.translation.distance(o.2.translation) - (gap - kit.grab.reach));
+                        }
+                    }
                 }
             }
             None => {
@@ -304,8 +351,11 @@ fn tick(
                     if let Some(t) = chosen {
                         let tip = cands.iter().find(|c| c.0 == t).map_or(Vec3::ZERO, |c| c.2);
                         info!("arms: {e} grabs {t}");
-                        commands.spawn(Grapple::arm_grip(e, t, kit.grab.time.max(0.05), tip));
+                        let contact =
+                            all.iter().find(|o| o.0 == t).and_then(|o| lib.classes.get(o.1.class).map(|c| nearest_hull(c, o.2, tf.transform_point(tip)).1)).unwrap_or_default();
+                        commands.spawn(Grapple::arm_grip(e, t, kit.grab.time.max(0.05), tip, contact));
                         cue.grip[usize::from(tip.x < 0.0)] = true;
+                        cue.hold[usize::from(tip.x < 0.0)] = Some((t, contact, false));
                         st.had = true;
                     }
                 }
@@ -331,6 +381,19 @@ fn tick(
             for _ in 0..n {
                 for v in &victims {
                     rams.write(crate::collision::Ram { a: *v, b: e, damage: kit.saw.dps * kit.saw.bite, at });
+                }
+            }
+            // Each bite throws its material's effect where the blade meets the hull: splinters off wood, sparks off iron.
+            if n > 0
+                && let Some(fxl) = fxl.as_deref()
+            {
+                for o in all.iter().filter(|o| victims.contains(&o.0)) {
+                    let Some(vclass) = lib.classes.get(o.1.class) else { continue };
+                    let Some(k) = crate::collision::nearest_section(vclass, o.2, at) else { continue };
+                    if let Some(name) = kit.saw.fx_for(&vclass.sections[k].material) {
+                        let hit = Transform::from_translation(o.2.transform_point(nearest_hull(vclass, o.2, at).1));
+                        crate::fx::spawn(&mut commands, fxl, name, None, hit, hit, true);
+                    }
                 }
             }
         }
@@ -393,7 +456,7 @@ mod tests {
     #[test]
     fn the_file_parses_with_mirrored_points_and_per_ship_numbers() {
         let arms = Arms::parse(&serde_json::json!({
-            "grab": {"reach": 4, "player_auto": true},
+            "grab": {"reach": 4, "player_auto": false},
             "saw": {"dps": 10},
             "ships": {
                 "Ship_A": {"arms": [[5, 1, 2]], "saws": [[3, 0, 0], "bad"], "saw": {"bite": 1}},
@@ -403,7 +466,7 @@ mod tests {
         let a = &arms.ships["Ship_A"];
         assert_eq!(a.arms, vec![Vec3::new(5.0, 2.0, -1.0), Vec3::new(-5.0, 2.0, -1.0)], "model (x, y, z) is Bevy (x, z, -y), and its port copy");
         assert_eq!(a.saws.len(), 2, "the bad point is left out");
-        assert_eq!((a.grab.reach, a.grab.player_auto, a.grab.time), (4.0, true, Grab::default().time));
+        assert_eq!((a.grab.reach, a.grab.player_auto, a.grab.time), (4.0, false, Grab::default().time));
         assert_eq!((a.saw.dps, a.saw.bite, a.saw.reach), (10.0, 1.0, Saw::default().reach));
         let b = &arms.ships["Ship_B"];
         assert_eq!(b.arms.len(), 1, "a point on the keel has no copy");
@@ -439,6 +502,16 @@ mod tests {
         assert_eq!(pick(cands, 5.0, Some(c)), Some(b), "a target out of reach is not grabbed");
         assert_eq!(pick(cands, 0.5, None), None);
         assert_eq!(pick([(a, 1.0), (b, 1.0)], 5.0, None), Some(a), "a tie goes to the first");
+    }
+
+    #[test]
+    fn a_bite_splinters_wood_and_sparks_off_iron() {
+        let saw = Saw::default();
+        assert_eq!(saw.fx_for("Hull Wood"), Some("Splintering_Wood"));
+        assert_eq!(saw.fx_for("Iron Plating"), Some("Metal_Sparks"));
+        assert_eq!(saw.fx_for("Sail Cloth"), None);
+        let tuned = saw_of(&serde_json::json!({"fx": {"Iron": "", "Cloth": "Sparks_Light"}}), &saw);
+        assert_eq!((tuned.fx_for("Iron Plating"), tuned.fx_for("Sail Cloth")), (None, Some("Sparks_Light")));
     }
 
     #[test]
@@ -504,7 +577,9 @@ mod tests {
         step(&mut app, 0.3);
         let grips: Vec<(Entity, Entity, Option<Vec3>)> = app.world_mut().query::<&Grapple>().iter(app.world()).map(|g| (g.grappler(), g.target(), g.arm())).collect();
         assert_eq!(grips, vec![(me, foe, Some(Vec3::new(3.0, 1.0, 0.0)))], "one grip, from the starboard arm, 1 unit off the hull");
-        assert_eq!(app.world().get::<Cue>(me), Some(&Cue { grip: [true, false], saw: true }));
+        let cue = *app.world().get::<Cue>(me).unwrap();
+        assert_eq!((cue.grip, cue.saw), ([true, false], true));
+        assert_eq!(cue.hold[0], Some((foe, Vec3::new(-2.0, 1.0, 0.0), false)), "the claw holds the foe's near face, in its frame (still in flight: nothing reels it here)");
         assert_eq!(app.world().resource::<Cuts>().0, vec![(foe, me, 4.0)], "0.6 s of contact: one bite of 8 x 0.5");
         app.world_mut().entity_mut(foe).get_mut::<Transform>().unwrap().translation.x = 30.0;
         step(&mut app, 0.3);
@@ -531,7 +606,7 @@ mod tests {
                 names: default(),
                 clips: default(),
             })
-            .insert_resource(Arms::parse(&serde_json::json!({"ships": {"Ship_Arms": {"arms": [[3, 0, 1]]}}})))
+            .insert_resource(Arms::parse(&serde_json::json!({"grab": {"player_auto": false}, "ships": {"Ship_Arms": {"arms": [[3, 0, 1]]}}})))
             .add_systems(Update, tick);
         let body = |class, side, x: f32| (Ship::new(class, side), Transform::from_xyz(x, 0.0, 0.0), Health { sections: vec![50.0], core: 50.0, destroyed: false });
         let me = app.world_mut().spawn((body(0, crate::Side::Player, 0.0), crate::commands::Commander(crate::commands::PlayerId(0)))).id();

@@ -45,10 +45,12 @@ pub struct Grab {
     pub turn: f32,
     /// Units left between the two hulls (section boxes) once alongside.
     pub standoff: f32,
+    /// Once the held ship lies alongside, the grabbing ship boards it (a Board order, as the menu's Board gives).
+    pub auto_board: bool,
 }
 impl Default for Grab {
     fn default() -> Self {
-        Grab { reach: 5.0, time: 0.5, hold: 25.0, cooldown: 10.0, max_speed: 8.0, player_auto: true, pull_speed: 1.0, turn: 8.0, standoff: 2.0 }
+        Grab { reach: 5.0, time: 0.5, hold: 25.0, cooldown: 10.0, max_speed: 8.0, player_auto: true, pull_speed: 1.0, turn: 8.0, standoff: 2.0, auto_board: true }
     }
 }
 impl Grab {
@@ -123,6 +125,7 @@ fn grab_of(v: &Value, d: &Grab) -> Grab {
         pull_speed: num(&v["pull_speed"], d.pull_speed).max(0.0),
         turn: num(&v["turn"], d.turn).max(0.0),
         standoff: num(&v["standoff"], d.standoff).max(0.0),
+        auto_board: v["auto_board"].as_bool().unwrap_or(d.auto_board),
     }
 }
 fn saw_of(v: &Value, d: &Saw) -> Saw {
@@ -267,6 +270,8 @@ struct State {
     cooldown: f32,
     held: f32,
     had: bool,
+    /// The grip's Board order went out (`grab.auto_board`).
+    boarded: bool,
     clocks: Vec<f32>,
 }
 
@@ -327,11 +332,12 @@ fn tick(
         let st = state.entry(e).or_default();
         let idle = health.destroyed || holds_fire(ms, pilot);
         // Arms.
-        let grip = hooks.iter().find(|(_, g)| g.grappler() == e && g.arm().is_some()).map(|(h, g)| (h, g.target(), g.arm().unwrap_or_default(), g.contact(), g.bitten()));
+        let grip =
+            hooks.iter().find(|(_, g)| g.grappler() == e && g.arm().is_some()).map(|(h, g)| (h, g.target(), g.arm().unwrap_or_default(), g.contact(), g.bitten(), g.docked()));
         let tips: Vec<Vec3> = kit.arms.iter().copied().filter(|p| !idle && works(class, health, *p)).collect();
         st.cooldown = (st.cooldown - dt).max(0.0);
         match grip {
-            Some((hook, target, at, contact, bitten)) => {
+            Some((hook, target, at, contact, bitten, docked)) => {
                 let boarding = fights.iter().any(|(f, b)| (f == e && b.target() == target) || (f == target && b.target() == e));
                 if bitten && !boarding {
                     st.held += dt;
@@ -346,6 +352,15 @@ fn tick(
                     cue.grip[side] = true;
                     cue.hold[side] = contact.map(|c| (target, c, bitten));
                     st.had = true;
+                    // Locked alongside: board it, once per grip, by the game's own Board order (it waits for nothing more).
+                    if docked && kit.grab.auto_board && !boarding && !st.boarded {
+                        info!("arms: {e} boards {target}, locked alongside");
+                        st.boarded = true;
+                        let order = crate::boarding::BoardMsg::Order { boarder: e, target };
+                        commands.queue(move |w: &mut World| {
+                            w.write_message(order);
+                        });
+                    }
                 }
             }
             None => {
@@ -354,6 +369,7 @@ fn tick(
                     st.had = false;
                 }
                 st.held = 0.0;
+                st.boarded = false;
                 if st.cooldown <= 0.0 && !tips.is_empty() {
                     let v = velocity(tf, ship, drift);
                     let preferred = slot.and_then(crate::ship::TargetSlot::target);
@@ -481,6 +497,38 @@ fn grab_button(
     }
 }
 
+/// The Retract icon (`RetractButton`; `RetractPlate` on what shows and hides).
+#[derive(Component)]
+pub struct RetractButton;
+#[derive(Component)]
+pub struct RetractPlate;
+
+/// The Retract icon shows while the command ship's arm holds a ship (in the Grab icon's place, which is hidden then); a click on it or
+/// the Arm Retract key lets go: the menu's Grapple Stop order (`commands`, so it reaches every machine in a network game), which also
+/// ends a boarding fight that needs the grapple (`BoardMsg::Ungrapple`).
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn retract_button(
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    binds: Option<Res<crate::bindings::Bindings>>,
+    me: Query<Entity, With<crate::ship::PlayerShip>>,
+    hooks: Query<&Grapple>,
+    buttons: Query<&Interaction, With<RetractButton>>,
+    mut plates: Query<&mut Visibility, With<RetractPlate>>,
+    mut orders: crate::commands::Orders,
+) {
+    let holding = me.single().ok().filter(|m| hooks.iter().any(|g| g.grappler() == *m && g.arm().is_some()));
+    for mut v in &mut plates {
+        v.set_if_neq(if holding.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+    }
+    let Some(ship) = holding else { return };
+    let clicked = mouse.just_pressed(MouseButton::Left) && buttons.iter().any(crate::pointer::over);
+    let key = binds.is_some_and(|b| b.just_pressed(&keys, crate::bindings::Act::ArmRetract));
+    if clicked || key {
+        orders.send(crate::commands::Kind::Grapple { ship, target: None });
+    }
+}
+
 /// The Saws icon (`SawButton`; `SawPlate` on what shows and hides, `SawLabel` its text).
 #[derive(Component)]
 pub struct SawButton;
@@ -526,7 +574,7 @@ pub fn plugin(app: &mut App) {
     if let Some(arms) = Arms::load(crate::assets_dir()) {
         app.insert_resource(arms).init_resource::<Ready>();
         app.add_systems(FixedUpdate, tick.in_set(crate::battle::Step::AlwaysOn).in_set(crate::battle::BattleActive));
-        app.add_systems(Update, (grab_button, saw_button).in_set(crate::battle::BattleActive));
+        app.add_systems(Update, (grab_button, retract_button, saw_button).in_set(crate::battle::BattleActive));
     }
 }
 

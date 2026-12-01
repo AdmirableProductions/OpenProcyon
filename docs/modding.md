@@ -865,6 +865,7 @@ override the top-level ones key by key, and those override the engine defaults b
 | `grab.pull_speed` | 1 | units/s at which a held ship is reeled in toward lying alongside (`boarding::Dock`) |
 | `grab.turn` | 8 | degrees/s at which a held ship is turned parallel (bow with bow, or bow to stern, whichever it lay nearer) |
 | `grab.standoff` | 2 | units left between the hulls' section boxes once alongside (the grip point counts as hull when it sticks out further) |
+| `grab.auto_board` | true | once the held ship lies alongside (the dock settled), the grabbing ship boards it with a Board order, as the menu's Board gives; a player's ship and a computer's alike. Off, boarding waits for the Board order or the computer's own roll |
 | `grab.player_auto` | true | ships a person commands grab on their own too; either way their arm grabs at once when they click the Grab icon (shown beside the command bar while an arm can take hold, `arms::Ready`), press the Arm Grab key (T) or pick the enemy menu's Grapple slot, a Grapple order the arm takes instead of a harpoon. Boarding still waits for their Board order |
 | `saw.dps` | 8 | damage per second per saw, dealt in bites as ram damage (difficulty-scaled, on the section nearest the saw) |
 | `saw.bite` | 0.5 | seconds between bites (at least 0.05; damage counts in whole points, so keep `dps * bite` at 1 or more) |
@@ -878,7 +879,7 @@ drawn from the grip point to the other hull's nearest point. Instead of a rope's
 `winch_pull`): once it bites, the held ship rides rigidly in the grabbing ship's frame, its pose there eased at most
 `grab.pull_speed` and `grab.turn` a second toward lying alongside on the side it was taken, parallel, `grab.standoff` off the
 grabbing ship's hull (`boarding::alongside`, from both ships' section boxes), its fore-aft place kept within half the grabbing
-ship's length. It neither snaps nor reels. A person's command ship can stow its saws (`arms::SawsOff`, a `Kind::Saws` order
+ship's length. It neither snaps nor reels; once settled (`Grapple::docked`) the pair counts as in boarding range and co-moving, and with `grab.auto_board` the grabbing ship boards. The Retract icon (in the Grab icon's place while the command ship's arm holds) or the "Arm Retract (mods)" key (U) sends the menu's Grapple Stop order, which lets go and ends a boarding fight that needs the grapple. A person's command ship can stow its saws (`arms::SawsOff`, a `Kind::Saws` order
 from the Saws icon or the "Saws On / Off (mods)" key, Y): stowed saws do nothing. Only hostile, boardable, live ships are grabbed (the captain's target first, else the
 nearest), one at a time; saws cut any hostile hull in reach. Arms and saws stop with the ship's section nearest them, and on
 hold fire. The `rigs` render block reads what they do (`arms::Cue`, with `hold` per side and `saws_off`): a grab plays a

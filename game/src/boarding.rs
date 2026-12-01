@@ -136,10 +136,12 @@ pub struct Dock {
     pub standoff: f32,
     /// The target's pose in the grappler's frame (set when the grip bites).
     rel: Option<Transform>,
+    /// The target lies alongside: its pose has reached the goal.
+    settled: bool,
 }
 impl Dock {
     pub fn new(speed: f32, turn: f32, standoff: f32) -> Self {
-        Dock { speed: speed.max(0.0), turn: turn.max(0.0), standoff: standoff.max(0.0), rel: None }
+        Dock { speed: speed.max(0.0), turn: turn.max(0.0), standoff: standoff.max(0.0), rel: None, settled: false }
     }
 }
 
@@ -204,6 +206,10 @@ impl Grapple {
     /// How an arm's grip holds its target; none for a harpoon.
     pub fn dock(&self) -> Option<&Dock> {
         self.dock.as_ref()
+    }
+    /// Not retail: an arm's dock has brought its target alongside; the hulls are locked together.
+    pub fn docked(&self) -> bool {
+        self.dock.is_some_and(|d| d.settled)
     }
     /// The hook (or the arm) has bitten.
     pub fn bitten(&self) -> bool {

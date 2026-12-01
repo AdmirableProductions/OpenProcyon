@@ -8,8 +8,10 @@ Not in the original game. A gameplay mod, unticked by default (Mods screen, cate
   the arm takes hold after `grab.time` (0.5 s). The hold is a grapple that is cancelled (the Grapple button's stop) like a
   harpoon's and does not use up a harpoon, but it is rigid: the held ship moves and turns with yours and is reeled in
   slowly (`grab.pull_speed`, 1 unit/s, turning parallel at `grab.turn`, 8 degrees/s) until it lies alongside, its hull
-  `grab.standoff` (2 units) off yours, never into it. Nothing snaps it. While it holds, the
-  ship can board: a computer captain boards by its usual roll, a player with the Board order. An arm holds one ship at a
+  `grab.standoff` (2 units) off yours, never into it. Nothing snaps it. Once it lies alongside the ships are locked together and boarding starts on its
+  own, yours too (`grab.auto_board: false` leaves it to the Board order and the computer's usual roll). While your arm
+  holds, a **Retract** icon (the Grapple Stop art) takes the Grab icon's place: click it or press **U** (rebindable as
+  "Arm Retract (mods)") to let go; that also ends the boarding, as the Grapple button's stop does. An arm holds one ship at a
   time; with no boarding started it lets go after `grab.hold` (25 s), and it grabs again only `grab.cooldown` (10 s) after
   any grip ends. Every pirate grabs on its own, yours too. While its arm can take hold of a ship, a **Grab** icon (the
   Grapple button art with "Grab") shows beside the right end of the command bar: click it, press **T** (rebindable as

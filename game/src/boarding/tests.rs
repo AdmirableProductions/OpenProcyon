@@ -582,3 +582,25 @@ fn an_arm_dock_eases_the_target_parallel_alongside_never_into_the_hull() {
     let rest = super::ease_pose(&goal, &goal, 1.0, 0.1);
     assert!(rest.translation == goal.translation && rest.rotation.angle_between(goal.rotation) < 1e-4, "at rest once there");
 }
+
+#[test]
+fn an_arm_dock_settles_alongside_and_then_counts_as_locked() {
+    use crate::data::{Class, Section};
+    let boxed = |x: f32| Class { sections: vec![Section { min: Vec3::new(-x, 0.0, -6.0), max: Vec3::new(x, 2.0, 6.0), ..default() }], ..crate::fixed_tests::synthetic_class() };
+    let mut app = App::new();
+    app.init_resource::<Time>()
+        .insert_resource(Library { classes: vec![boxed(3.0), boxed(2.0)], guns: default(), bullets: default(), names: default(), clips: default() })
+        .add_systems(Update, winch_pull);
+    let me = app.world_mut().spawn((Ship::new(0, crate::Side::Enemy), Transform::default())).id();
+    let foe = app.world_mut().spawn((Ship::new(1, crate::Side::Player), Transform::from_xyz(9.0, 0.0, 0.0))).id();
+    let mut g = Grapple::arm_grip(me, foe, 0.0, Vec3::new(3.0, 1.0, 0.0), Vec3::new(-2.0, 1.0, 0.0), Dock::new(1.0, 8.0, 2.0));
+    g.span = 9.0;
+    let hook = app.world_mut().spawn(g).id();
+    for _ in 0..40 {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.1));
+        app.update();
+        assert!(app.world().get::<Transform>(foe).unwrap().translation.x >= 7.0 - 1e-4, "never pulled into the hull");
+    }
+    assert!(app.world().get::<Grapple>(hook).unwrap().docked(), "two units in, at one a second: settled");
+    assert!((app.world().get::<Transform>(foe).unwrap().translation.x - 7.0).abs() < 1e-3, "3 + 2 + the standoff of 2");
+}

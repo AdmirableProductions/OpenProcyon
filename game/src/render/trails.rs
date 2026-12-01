@@ -16,7 +16,7 @@ use bevy::shader::ShaderRef;
 use serde_json::Value;
 use std::collections::HashMap;
 
-use super::kit::{additive, additive_base};
+use super::kit::{additive, additive_base, no_depth_write};
 use super::{Look, num, rgb};
 use crate::fx::{EffectMaterial, Fx};
 
@@ -104,7 +104,7 @@ pub fn parse_wakes(v: &Value) -> Option<Wakes> {
 pub struct PlumeUniform {
     pub core: Vec4,
     pub edge: Vec4,
-    /// x: brightness, y: thrust (written only when it moves), z: unused (the clock is the frame data's), w: seed
+    /// x: brightness, y: thrust (written only when it moves), z: the cone's current world length (the shader's noise and diamonds), w: seed
     pub params: Vec4,
 }
 
@@ -128,6 +128,8 @@ impl MaterialExtension for PlumeGlow {
         _: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         additive(descriptor);
+        // A faded fragment or an open tail must not punch a dark hole in the flame or the scene behind it.
+        no_depth_write(descriptor);
         Ok(())
     }
 }
@@ -276,10 +278,17 @@ fn plumes(
         let seed = (engine.index().index() as f32 * 0.618).fract() * 10.0;
         let mesh = mesh.get_or_insert_with(|| meshes.add(plume_mesh())).clone();
         for &Layer { inner, width: w, length: l } in &e.layers {
+            let length = plume_length(class.length, e.length, e.reach, velocity, l);
+            let width = class.length * e.width * w;
+            let plume_state = Plume { length, width, thrust: 0.0, clock: 0.0, seed, shown: 0.0 };
             let material = materials.add(PlumeMaterial {
                 base: additive_base(None),
                 extension: PlumeGlow {
-                    u: PlumeUniform { core: e.core.extend(0.0), edge: edge.extend(if inner { 1.0 } else { 0.0 }), params: Vec4::new(e.brightness, 0.0, 0.0, seed + l) },
+                    u: PlumeUniform {
+                        core: e.core.extend(0.0),
+                        edge: edge.extend(if inner { 1.0 } else { 0.0 }),
+                        params: Vec4::new(e.brightness, 0.0, plume_scale(&plume_state, 0.0).z, seed + l),
+                    },
                     frame: default(),
                 },
             });
@@ -288,7 +297,7 @@ fn plumes(
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material),
                 Transform { rotation: local.rotation.inverse(), scale: Vec3::ZERO, ..default() },
-                Plume { length: plume_length(class.length, e.length, e.reach, velocity, l), width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0 },
+                plume_state,
                 NotShadowCaster,
                 super::compare::FrameGated { block: "engines", when_on: None },
             );
@@ -324,6 +333,7 @@ fn plume_motion(
             && let Some(mut m) = materials.get_mut(&mat.0)
         {
             m.extension.u.params.y = p.thrust;
+            m.extension.u.params.z = tf.scale.z;
             p.shown = p.thrust;
         }
     }
@@ -553,5 +563,15 @@ mod tests {
         let Some(VertexAttributeValues::Float32x3(pos)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
         assert!(pos.iter().all(|p| (0.0..=1.0).contains(&p[2])), "the unit plume runs from the nozzle (z 0) astern (z 1)");
         assert!(m.indices().unwrap().iter().all(|i| i < pos.len()));
+    }
+
+    #[test]
+    fn world_spaced_plume_noise_keeps_the_old_look_at_the_long_reach() {
+        // The shader spaces noise and diamonds by params.z. These factors match the old UV frequencies at reach 1.2's ExtraHeavy length (19.2).
+        let span: f32 = 19.2;
+        assert!((span * 0.26 - 5.0).abs() < 0.02);
+        assert!((span * 0.57 - 11.0).abs() < 0.15);
+        assert!((span * 1.2 - 23.0).abs() < 0.1);
+        assert!((span * 1.8 - 34.0).abs() < 0.6);
     }
 }

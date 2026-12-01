@@ -122,16 +122,70 @@ pub struct Grapple {
     arm: Option<Vec3>,
     /// Not retail: where an arm's claw holds the target (target's ship frame, on its hull).
     contact: Option<Vec3>,
+    /// Not retail: an arm's hold, which docks the target alongside instead of a rope's pull (`winch_pull`).
+    dock: Option<Dock>,
+}
+
+/// Not retail: how an arm's grip holds its target (`arms.rs`): once bitten the target rides rigidly in the grappler's frame, its
+/// offset eased at most `speed` units/s and `turn` degrees/s toward lying alongside, parallel, on the side it was taken, its hull
+/// `standoff` units off the grappler's (both ships' section boxes, so never closer than touching). Nothing snaps it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dock {
+    pub speed: f32,
+    pub turn: f32,
+    pub standoff: f32,
+    /// The target's pose in the grappler's frame (set when the grip bites).
+    rel: Option<Transform>,
+}
+impl Dock {
+    pub fn new(speed: f32, turn: f32, standoff: f32) -> Self {
+        Dock { speed: speed.max(0.0), turn: turn.max(0.0), standoff: standoff.max(0.0), rel: None }
+    }
+}
+
+/// Not retail: how far the hull of `class` reaches out on its starboard (`side` > 0) or port beam from its centre (ship frame x;
+/// the section boxes, else the sphere).
+pub fn beam_extent(class: &crate::data::Class, side: f32) -> f32 {
+    if class.sections.is_empty() {
+        return (class.sphere.0.x * side.signum() + class.sphere.1).max(0.0);
+    }
+    class.sections.iter().map(|s| if side >= 0.0 { s.max.x.max(s.min.x) } else { -s.min.x.min(s.max.x) }).fold(0.0, f32::max)
+}
+/// Not retail: the fore-aft span `(min, max)` of the hull of `class` (ship frame z).
+fn length_span(class: &crate::data::Class) -> (f32, f32) {
+    if class.sections.is_empty() {
+        return (class.sphere.0.z - class.sphere.1, class.sphere.0.z + class.sphere.1);
+    }
+    class.sections.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |a, s| (a.0.min(s.min.z.min(s.max.z)), a.1.max(s.max.z.max(s.min.z))))
+}
+/// Not retail: where a docked target lies in the grappler's frame, from `rel` (its pose there now): on the same side, parallel
+/// (bow with bow, or bow to stern when it lay more that way), its centre `beam_extent` of both hulls plus `standoff` out, the
+/// grip point's reach out too when the arm sticks out further; its fore-aft offset kept within the grappler's length, its height kept.
+pub fn alongside(grappler: &crate::data::Class, target: &crate::data::Class, arm: Vec3, rel: &Transform, standoff: f32) -> Transform {
+    let side = if rel.translation.x != 0.0 { rel.translation.x.signum() } else { arm.x.signum() };
+    let same = (rel.rotation * Vec3::NEG_Z).z <= 0.0;
+    let rotation = if same { Quat::IDENTITY } else { Quat::from_rotation_y(std::f32::consts::PI) };
+    // The target's beam that faces the grappler: its port when it lies to starboard bow with bow.
+    let facing = if same { -side } else { side };
+    let out = beam_extent(grappler, side).max(arm.x * side) + beam_extent(target, facing) + standoff;
+    let (lo, hi) = length_span(grappler);
+    let z = rel.translation.z.clamp(lo.min(hi) * 0.5, hi.max(lo) * 0.5);
+    Transform { translation: Vec3::new(side * out, rel.translation.y, z), rotation, scale: rel.scale }
+}
+/// Not retail: `rel` moved toward `goal` by at most `step` units and `turn` radians.
+pub fn ease_pose(rel: &Transform, goal: &Transform, step: f32, turn: f32) -> Transform {
+    let d = goal.translation - rel.translation;
+    Transform { translation: rel.translation + d.clamp_length_max(step.max(0.0)), rotation: rel.rotation.rotate_towards(goal.rotation, turn.max(0.0)), scale: rel.scale }
 }
 impl Grapple {
     fn new(grappler: Entity, target: Entity, flight: f32) -> Self {
-        Grapple { grappler, target, flight, span: 0.0, length: 0.0, sides: [Vec3::ZERO; 2], arm: None, contact: None }
+        Grapple { grappler, target, flight, span: 0.0, length: 0.0, sides: [Vec3::ZERO; 2], arm: None, contact: None, dock: None }
     }
     /// Not retail: an arm's grip (`arms.rs`): a grapple from the grip point `at` (ship frame) whose `flight` is the arm closing. It
     /// holds, pulls, snaps and lets go like a harpoon's and counts toward no harpoon limit.
-    /// `contact` is where the claw closes on the target's hull (target's ship frame).
-    pub fn arm_grip(grappler: Entity, target: Entity, flight: f32, at: Vec3, contact: Vec3) -> Self {
-        Grapple { arm: Some(at), contact: Some(contact), ..Grapple::new(grappler, target, flight) }
+    /// `contact` is where the claw closes on the target's hull (target's ship frame); `dock` how it then holds the target.
+    pub fn arm_grip(grappler: Entity, target: Entity, flight: f32, at: Vec3, contact: Vec3, dock: Dock) -> Self {
+        Grapple { arm: Some(at), contact: Some(contact), dock: Some(dock), ..Grapple::new(grappler, target, flight) }
     }
     pub fn grappler(&self) -> Entity {
         self.grappler
@@ -147,11 +201,9 @@ impl Grapple {
     pub fn contact(&self) -> Option<Vec3> {
         self.contact
     }
-    /// Not retail: an arm's hold keeps the hulls this close (centre distance): the line is shortened to it, never lengthened.
-    pub fn hold_within(&mut self, centres: f32) {
-        if self.flight <= 0.0 && self.span > 0.0 {
-            self.length = self.length.min(centres.max(0.0));
-        }
+    /// How an arm's grip holds its target; none for a harpoon.
+    pub fn dock(&self) -> Option<&Dock> {
+        self.dock.as_ref()
     }
     /// The hook (or the arm) has bitten.
     pub fn bitten(&self) -> bool {

@@ -68,10 +68,16 @@ pub struct Rigs {
     pub speed: f32,
     /// World units: an enemy hull nearer than this makes arms reach and saws speed up (fully at contact).
     pub react: f32,
-    /// Per second: how fast a gameplay grab's arm stretches to its hold and lets go of it (the ease rate).
+    /// Per second: how fast arms ease into their sway and back after a grab, and a saw's arm lifts or lowers (the ease rate).
     pub extend: f32,
     /// Degrees: the most a grabbing arm joint turns from its modelled pose to reach the held point.
     pub grip_limit: f32,
+    /// Seconds a gameplay grab's arm takes to swing out onto the held point (claw wide open), on a straight path in its angles.
+    pub reach_time: f32,
+    /// Seconds its claw then takes to shut; after that the pose holds rigid on the point.
+    pub clamp_time: f32,
+    /// Degrees a saw's root arm lifts (against its `reach`, the rest of its chain straightens) while the ship's saws are stowed.
+    pub stow: f32,
     /// Per ship (class name or retail scene name): its parts.
     pub ships: HashMap<String, Vec<Part>>,
 }
@@ -168,6 +174,9 @@ pub fn parse(v: &Value) -> Option<Rigs> {
         react: num(&v["react"], 40.0).max(0.0),
         extend: num(&v["extend"], 6.0).max(0.1),
         grip_limit: num(&v["grip_limit"], 75.0).clamp(0.0, 180.0),
+        reach_time: num(&v["reach_time"], 0.6).max(0.0),
+        clamp_time: num(&v["clamp_time"], 0.3).max(0.0),
+        stow: num(&v["stow"], 35.0),
         ships,
     })
 }
@@ -285,6 +294,8 @@ pub struct Joint {
     pub angle: f32,
     /// This ship's offset in the cycles, so a fleet does not sway in step.
     pub phase: f32,
+    /// Seconds the gameplay grab this joint takes part in has run (0 when none).
+    pub held: f32,
 }
 
 /// One section mesh's split, shared by every ship of the model: per primitive mesh, what stays and each part's piece.
@@ -430,7 +441,7 @@ fn build(
                 let local = to_node.transform_point3(crate::data::conv(p.pivot.x, p.pivot.y, p.pivot.z));
                 let (hang, from) = p.parent.map_or((node, Vec3::ZERO), |q| joints[q]);
                 let axis = to_node.transform_vector3(crate::data::conv(p.axis.x, p.axis.y, p.axis.z)).normalize_or(Vec3::Y);
-                let joint = Joint { ship: e, def: p.def, starboard: p.pivot.x >= 0.0, axis, angle: 0.0, phase };
+                let joint = Joint { ship: e, def: p.def, starboard: p.pivot.x >= 0.0, axis, angle: 0.0, phase, held: 0.0 };
                 let id = commands
                     .spawn((
                         Name::new(format!("{layer}.rig.{}", parts_id(rigs, class, p.def))),
@@ -543,20 +554,41 @@ fn drive(
             c[1]
         };
         let close = if cue.saw { 1.0 } else { c[2] };
+        let parts = lib.classes.get(ship.class).and_then(|c| rigs.of(c)).unwrap_or_default();
+        let hold = cue.hold[usize::from(!j.starboard)];
+        // A grab plays one fixed sequence: the arm swings out on a straight path in `reach_time`, the claw shuts in `clamp_time`, then
+        // the pose holds on the point (which moves only as slowly as the held ship is reeled in).
+        let in_grab = match part.kind {
+            Kind::Arm => goals.contains_key(&e),
+            Kind::Claw => hold.is_some(),
+            Kind::Saw => false,
+        };
+        j.held = if in_grab && on { j.held + dt } else { 0.0 };
+        let toward = |left: f32| if left > dt { dt / left } else { 1.0 - bevy::math::ops::exp(-15.0 * dt) };
+        let stowed = cue.saws_off && part.kind == Kind::Arm && saw_chain(parts, j.def);
         let cycle = |period: f32| bevy::math::ops::sin(std::f32::consts::TAU * t / period + part.phase + j.phase);
         j.angle = match (part.kind, on) {
+            (Kind::Saw, true) if cue.saws_off => {
+                let a = (j.angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                a * (1.0 - stretch)
+            }
+            (Kind::Arm, true) if stowed => {
+                let lift = if part.parent.is_none() { -rigs.stow } else { 0.0 };
+                j.angle + (lift.to_radians() - j.angle) * stretch
+            }
             (Kind::Saw, true) => (j.angle + std::f32::consts::TAU * part.spin * rigs.speed * (1.0 + part.boost * close) * dt).rem_euclid(std::f32::consts::TAU),
             (Kind::Saw, false) => {
                 let a = (j.angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
                 a * (1.0 - ease)
             }
-            (Kind::Arm, true) if let Some(goal) = goals.get(&e) => j.angle + (goal - j.angle) * stretch,
-            (Kind::Claw, true) if let Some((_, _, bitten)) = cue.hold[usize::from(!j.starboard)] => {
-                // Wide open on the way in, shut on the hull once the grab bites.
-                let open = if bitten { 0.0 } else { 1.0 };
-                j.angle + ((part.swing * rigs.sway * open).to_radians() - j.angle) * stretch
+            (Kind::Arm, true) if let Some(goal) = goals.get(&e) => j.angle + (goal - j.angle) * toward(rigs.reach_time - j.held),
+            (Kind::Claw, true) if hold.is_some() => {
+                // Wide open on the way out, then shut on the hull.
+                let shut = if rigs.clamp_time > 0.0 { ((j.held - rigs.reach_time) / rigs.clamp_time).clamp(0.0, 1.0) } else { f32::from(u8::from(j.held >= rigs.reach_time)) };
+                let open = 1.0 - shut * shut * (3.0 - 2.0 * shut);
+                j.angle + ((part.swing * rigs.sway * open).to_radians() - j.angle) * (1.0 - bevy::math::ops::exp(-15.0 * dt))
             }
-            (Kind::Arm, true) => j.angle + ((part.swing * rigs.sway * cycle(part.period) + part.reach * side).to_radians() - j.angle) * ease,
+            (Kind::Arm, true) => j.angle + ((part.swing * rigs.sway * cycle(part.period) + part.reach * side).to_radians() - j.angle) * stretch,
             (Kind::Claw, true) => {
                 let open = if grip { 0.0 } else { 0.5 + 0.5 * cycle(part.period / (1.0 + 2.0 * side)) };
                 j.angle + ((part.swing * rigs.sway * open).to_radians() - j.angle) * ease
@@ -565,6 +597,20 @@ fn drive(
         };
         tf.rotation = Quat::from_axis_angle(j.axis, j.angle);
     }
+}
+
+/// Whether part `def` is an arm above a saw (its chain lifts when the saws are stowed).
+fn saw_chain(parts: &[Part], def: usize) -> bool {
+    parts.iter().enumerate().filter(|(_, p)| p.kind == Kind::Saw).any(|(i, _)| {
+        let mut up = parts.get(i).and_then(|p| p.parent);
+        while let Some(d) = up {
+            if d == def {
+                return true;
+            }
+            up = parts.get(d).and_then(|p| p.parent);
+        }
+        false
+    })
 }
 
 /// Where each arm joint of a holding chain turns to: per held side (`arms::Cue::hold`), the claw nearest the held point and the arm
@@ -641,6 +687,15 @@ mod tests {
                 ]
             }
         })
+    }
+
+    #[test]
+    fn a_saws_arms_are_the_chain_above_it() {
+        let rigs = parse(&block()).unwrap();
+        let parts = &rigs.ships["Ship_A"];
+        assert!(saw_chain(parts, 0), "the arm carries the saw");
+        assert!(!saw_chain(parts, 1), "the saw itself is not above a saw");
+        assert_eq!((rigs.reach_time, rigs.clamp_time, rigs.stow), (0.6, 0.3, 35.0));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 {
-  "grab": {"reach": 5.0, "time": 0.5, "hold": 25.0, "cooldown": 10.0, "max_speed": 8.0, "player_auto": true},
-  "saw": {"dps": 8.0, "bite": 0.5, "reach": 2.0},
+  "grab": {"reach": 5.0, "time": 0.5, "hold": 25.0, "cooldown": 10.0, "max_speed": 8.0, "player_auto": true, "pull_speed": 1.0, "turn": 8.0, "standoff": 2.0},
+  "saw": {"dps": 8.0, "bite": 0.5, "reach": 2.0, "fx_scale": {"Wood": 0.8, "Reinforced": 0.8}},
   "ships": {
     "Ship_Pirate_Galleon": {"arms": [[12.5, -0.7, 0.0]]},
     "Ship_Pirate_Barque": {"arms": [[5.2, -2.85, 1.2]]},

@@ -562,3 +562,23 @@ fn a_captured_base_changes_owner_and_shows_the_captors_flag() {
     assert_eq!(app.world().get::<MissionBase>(base).unwrap().owner, "player0", "the captor's fleet owner: its side now");
     assert_eq!(app.world().get::<BaseFlag>(base).unwrap().shows, "player0", "a capture repaints the flag");
 }
+
+#[test]
+fn an_arm_dock_eases_the_target_parallel_alongside_never_into_the_hull() {
+    use crate::data::{Class, Section};
+    let boxed = |x: f32, z: f32| Class { sections: vec![Section { min: Vec3::new(-x, 0.0, -z), max: Vec3::new(x, 2.0, z), ..default() }], ..crate::fixed_tests::synthetic_class() };
+    let (me, foe) = (boxed(3.0, 10.0), boxed(2.0, 6.0));
+    assert_eq!((super::beam_extent(&me, 1.0), super::beam_extent(&me, -1.0)), (3.0, 3.0));
+    // Taken to starboard, lying nearly bow to stern and overlapping: it goes out to touching plus the standoff, turned end for end.
+    let rel = Transform::from_xyz(4.0, 0.5, -8.0).with_rotation(Quat::from_rotation_y(3.0));
+    let goal = super::alongside(&me, &foe, Vec3::new(2.5, 1.0, 0.0), &rel, 2.0);
+    assert_eq!(goal.translation, Vec3::new(7.0, 0.5, -5.0), "3 + 2 + 2 out, held within half the length");
+    assert!(goal.rotation.angle_between(Quat::from_rotation_y(std::f32::consts::PI)) < 1e-4);
+    let arm_out = super::alongside(&me, &foe, Vec3::new(4.5, 1.0, 0.0), &rel, 2.0);
+    assert_eq!(arm_out.translation.x, 8.5, "an arm sticking out past the hull keeps the target off it too");
+    let next = super::ease_pose(&rel, &goal, 1.0, 0.1);
+    assert!((next.translation.distance(rel.translation) - 1.0).abs() < 1e-4, "one unit a step");
+    assert!((next.rotation.angle_between(rel.rotation) - 0.1).abs() < 1e-3, "and a tenth of a radian");
+    let rest = super::ease_pose(&goal, &goal, 1.0, 0.1);
+    assert!(rest.translation == goal.translation && rest.rotation.angle_between(goal.rotation) < 1e-4, "at rest once there");
+}

@@ -2410,6 +2410,11 @@
     "sway": 1.0,
     "speed": 1.0,
     "react": 40,
+    "extend": 6,
+    "grip_limit": 75,
+    "reach_time": 0.6,
+    "clamp_time": 0.3,
+    "stow": 35,
     "ships": {
       "Ship_Pirate_Galleon": [
         {"id": "arm", "axis": [0, 1, 0], "layer": "PirateGalleonShip_Layer6", "mirror": "PirateGalleonShip_Layer7", "pick": [[2.5, -1.6, -1.6], [15, 0, 3.6]], "pivot": [3.2, -0.7, 1.0], "swing": 4, "period": 6, "reach": 8},

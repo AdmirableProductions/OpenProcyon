@@ -206,6 +206,8 @@ pub enum Kind {
     AutoFire { ship: Entity, on: bool },
     /// A press on player `with`'s alliance icon in the player list (`alliance::apply_alliance`): offer, withdraw, accept or break.
     Alliance { with: PlayerId },
+    /// Not retail: the `pirate_grapple` mod's Saws icon or key: the ship's saws back to work (`on`) or stowed (`arms::SawsOff`).
+    Saws { ship: Entity, on: bool },
 }
 
 impl Kind {
@@ -230,7 +232,8 @@ impl Kind {
             | Kind::PanicFire { ship }
             | Kind::Lob { ship, .. }
             | Kind::FireBank { ship, .. }
-            | Kind::AutoFire { ship, .. } => Some(ship),
+            | Kind::AutoFire { ship, .. }
+            | Kind::Saws { ship, .. } => Some(ship),
             Kind::Formation { .. } | Kind::FleetAttack | Kind::CeaseFire | Kind::Alliance { .. } => None,
         }
     }
@@ -315,7 +318,7 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
     }
     match *kind {
         Kind::Move { .. } | Kind::Course { .. } | Kind::Cancel { .. } => apply_movement(world, player, kind),
-        Kind::Stop { .. } | Kind::Hold { .. } | Kind::Cloak { .. } => apply_menu(world, kind),
+        Kind::Stop { .. } | Kind::Hold { .. } | Kind::Cloak { .. } | Kind::Saws { .. } => apply_menu(world, kind),
         Kind::Dock { .. } | Kind::Tow { .. } | Kind::Board { .. } | Kind::Grapple { .. } | Kind::CancelDock { .. } | Kind::DropGrapple { .. } => apply_links(world, kind),
         Kind::Formation { formation, hold } => {
             if let Some(owner) = fleet_of(world, player) {
@@ -532,6 +535,15 @@ fn apply_menu(world: &mut World, kind: &Kind) {
         Kind::Hold { ship, on: false } => {
             if let Ok(mut e) = world.get_entity_mut(ship) {
                 e.remove::<crate::ship::HoldPosition>();
+            }
+        }
+        Kind::Saws { ship, on } => {
+            if let Ok(mut e) = world.get_entity_mut(ship) {
+                if on {
+                    e.remove::<crate::arms::SawsOff>();
+                } else {
+                    e.insert(crate::arms::SawsOff);
+                }
             }
         }
         Kind::Cloak { ship, on } => {
@@ -837,6 +849,10 @@ pub enum Saved {
     Alliance {
         with: PlayerId,
     },
+    Saws {
+        ship: NetId,
+        on: bool,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -952,6 +968,7 @@ impl Saved {
             Kind::Stop { ship } => Saved::Stop { ship: id(ship)? },
             Kind::Hold { ship, on } => Saved::Hold { ship: id(ship)?, on },
             Kind::Cloak { ship, on } => Saved::Cloak { ship: id(ship)?, on },
+            Kind::Saws { ship, on } => Saved::Saws { ship: id(ship)?, on },
             Kind::Dock { ship, dockee, release } => Saved::Dock { ship: id(ship)?, dockee: id(dockee)?, release },
             Kind::Tow { ship, towee } => Saved::Tow { ship: id(ship)?, towee: towee.map(id).transpose()? },
             Kind::Board { ship, target } => Saved::Board { ship: id(ship)?, target: target.map(id).transpose()? },
@@ -987,6 +1004,7 @@ impl Saved {
             Saved::Stop { ship } => Kind::Stop { ship: ship.find(world)? },
             Saved::Hold { ship, on } => Kind::Hold { ship: ship.find(world)?, on },
             Saved::Cloak { ship, on } => Kind::Cloak { ship: ship.find(world)?, on },
+            Saved::Saws { ship, on } => Kind::Saws { ship: ship.find(world)?, on },
             Saved::Dock { ship, dockee, release } => Kind::Dock { ship: ship.find(world)?, dockee: dockee.find(world)?, release },
             Saved::Tow { ship, towee } => Kind::Tow { ship: ship.find(world)?, towee: find(world, towee)? },
             Saved::Board { ship, target } => Kind::Board { ship: ship.find(world)?, target: find(world, target)? },

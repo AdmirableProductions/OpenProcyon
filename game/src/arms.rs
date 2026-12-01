@@ -8,6 +8,9 @@
 //! no boarding started on the pair, and waits `cooldown` seconds before it grabs again (also after a cancelled or snapped grip).
 //! A saw is a point and a reach: every `bite` seconds that a hostile hull is inside the reach it takes `dps * bite` contact damage
 //! (`collision::Ram`, so the damage lands on the section nearest the saw, scaled by difficulty, credited to the sawing ship).
+//! A bitten arm docks its target (`boarding::Dock`): the target rides rigidly with the grabbing ship and is reeled in slowly,
+//! turned parallel, to lie alongside it a little off its hull, instead of a rope's pull.
+//! A person can stow their command ship's saws (`SawsOff`, the Saws icon or its key, a `Kind::Saws` order): stowed saws cut nothing.
 //! An arm or saw works while the ship's section nearest it stands. `Cue` tells the drawing (the `rigs` render block) what they do.
 //! PROVISIONAL: every number is a mod's choice; the original's arms and saws are decoration only.
 use std::collections::HashMap;
@@ -36,10 +39,21 @@ pub struct Grab {
     /// Whether ships a person commands grab on their own too; off, they grab when the player clicks the Grab icon (or presses its
     /// key, or the menu's Grapple slot) while an arm can take hold. Boarding still waits for their Board order.
     pub player_auto: bool,
+    /// Units/s at which a held ship is reeled in toward lying alongside.
+    pub pull_speed: f32,
+    /// Degrees/s at which a held ship is turned parallel.
+    pub turn: f32,
+    /// Units left between the two hulls (section boxes) once alongside.
+    pub standoff: f32,
 }
 impl Default for Grab {
     fn default() -> Self {
-        Grab { reach: 5.0, time: 0.5, hold: 25.0, cooldown: 10.0, max_speed: 8.0, player_auto: true }
+        Grab { reach: 5.0, time: 0.5, hold: 25.0, cooldown: 10.0, max_speed: 8.0, player_auto: true, pull_speed: 1.0, turn: 8.0, standoff: 2.0 }
+    }
+}
+impl Grab {
+    pub fn dock(&self) -> crate::boarding::Dock {
+        crate::boarding::Dock::new(self.pull_speed, self.turn, self.standoff)
     }
 }
 /// What a saw does in contact.
@@ -53,12 +67,23 @@ pub struct Saw {
     pub reach: f32,
     /// The retail effect a bite throws per hull material (`combat::MATERIALS` key; none = nothing): the effects shells throw.
     pub fx: Vec<(String, String)>,
+    /// Per hull material: the size the bite's effect is drawn at (1 = as a shell's hit throws it).
+    pub fx_scale: Vec<(String, f32)>,
 }
 /// Wood splinters as a shell's hit on wood does (`Splintering_Wood`), stone chunks (`Rock_Chunks`), iron sparks (`Metal_Sparks`).
 fn default_fx() -> Vec<(String, String)> {
     [("Wood", "Splintering_Wood"), ("Reinforced", "Splintering_Wood"), ("Stone", "Rock_Chunks"), ("Iron", "Metal_Sparks")].map(|(m, f)| (m.into(), f.into())).to_vec()
 }
+/// Wood splinters a little smaller than a shell's, the rest as thrown.
+fn default_fx_scale() -> Vec<(String, f32)> {
+    vec![("Wood".into(), 0.8), ("Reinforced".into(), 0.8)]
+}
 impl Saw {
+    /// The size the bite's effect is drawn at on a section of `material`.
+    pub fn fx_scale_for(&self, material: &str) -> f32 {
+        let key = crate::combat::material_key(material);
+        self.fx_scale.iter().find(|f| f.0 == key).map_or(1.0, |f| f.1)
+    }
     /// The effect a bite throws on a section of `material` (its material string).
     pub fn fx_for(&self, material: &str) -> Option<&str> {
         let key = crate::combat::material_key(material);
@@ -67,7 +92,7 @@ impl Saw {
 }
 impl Default for Saw {
     fn default() -> Self {
-        Saw { dps: 8.0, bite: 0.5, reach: 2.0, fx: default_fx() }
+        Saw { dps: 8.0, bite: 0.5, reach: 2.0, fx: default_fx(), fx_scale: default_fx_scale() }
     }
 }
 /// One ship's arms and saws (Bevy ship frame, both sides) with its own numbers.
@@ -95,6 +120,9 @@ fn grab_of(v: &Value, d: &Grab) -> Grab {
         cooldown: num(&v["cooldown"], d.cooldown).max(0.0),
         max_speed: num(&v["max_speed"], d.max_speed).max(0.0),
         player_auto: v["player_auto"].as_bool().or_else(|| v["player"].as_bool()).unwrap_or(d.player_auto),
+        pull_speed: num(&v["pull_speed"], d.pull_speed).max(0.0),
+        turn: num(&v["turn"], d.turn).max(0.0),
+        standoff: num(&v["standoff"], d.standoff).max(0.0),
     }
 }
 fn saw_of(v: &Value, d: &Saw) -> Saw {
@@ -106,7 +134,15 @@ fn saw_of(v: &Value, d: &Saw) -> Saw {
             None => fx.push((m.clone(), f)),
         }
     }
-    Saw { dps: num(&v["dps"], d.dps).max(0.0), bite: num(&v["bite"], d.bite).max(0.05), reach: num(&v["reach"], d.reach).max(0.0), fx }
+    let mut fx_scale = d.fx_scale.clone();
+    for (m, f) in v["fx_scale"].as_object().into_iter().flatten() {
+        let f = num(f, 1.0).max(0.0);
+        match fx_scale.iter_mut().find(|e| e.0 == *m) {
+            Some(e) => e.1 = f,
+            None => fx_scale.push((m.clone(), f)),
+        }
+    }
+    Saw { dps: num(&v["dps"], d.dps).max(0.0), bite: num(&v["bite"], d.bite).max(0.05), reach: num(&v["reach"], d.reach).max(0.0), fx, fx_scale }
 }
 /// Points `[x, y, z]` in the ship-model frame (x starboard, y bow, z up), each with its copy across the keel unless `mirror` is false.
 fn points(v: &Value, mirror: bool) -> Vec<Vec3> {
@@ -154,10 +190,16 @@ impl Arms {
 pub struct Cue {
     pub grip: [bool; 2],
     pub saw: bool,
+    /// The ship's saws are stowed (`SawsOff`).
+    pub saws_off: bool,
     /// Per side (starboard, port): the ship held and the claw's point on its hull (its ship frame), and whether the claw has closed
     /// (false while the arm is still reaching).
     pub hold: [Option<(Entity, Vec3, bool)>; 2],
 }
+
+/// A ship whose saws are stowed: they cut nothing and the drawing lifts them clear. Set by a `commands::Kind::Saws` order.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SawsOff;
 
 /// Gap from world point `at` to the nearest section box of `class` placed by `tf` (0 inside one); without sections, to its sphere.
 pub fn hull_gap(class: &Class, tf: &Transform, at: Vec3) -> f32 {
@@ -238,6 +280,7 @@ type Captain<'a> = (
     Has<crate::commands::Commander>,
     Option<&'a crate::ship::TargetSlot>,
     Option<&'a crate::collision::Drift>,
+    Has<SawsOff>,
 );
 fn velocity(tf: &Transform, ship: &Ship, drift: Option<&crate::collision::Drift>) -> Vec3 {
     tf.rotation * Vec3::NEG_Z * ship.speed + drift.map_or(Vec3::ZERO, |d| d.0)
@@ -257,7 +300,7 @@ fn tick(
     (order, mut start): (Query<&crate::scenario::SpawnIndex>, crate::scenario::BattleStart),
     ships: Query<Captain>,
     boardable: Query<&Boardable>,
-    mut hooks: Query<(Entity, &mut Grapple)>,
+    hooks: Query<(Entity, &Grapple)>,
     fights: Query<(Entity, &Boarding)>,
     mut cues: Query<&mut Cue>,
     mut rams: MessageWriter<crate::collision::Ram>,
@@ -277,10 +320,10 @@ fn tick(
     ready.0.clear();
     let dt = time.delta_secs();
     let all = crate::scenario::in_spawn_order(&order, ships.iter(), |s| s.0);
-    for &(e, ship, tf, health, ms, pilot, human, slot, drift) in &all {
+    for &(e, ship, tf, health, ms, pilot, human, slot, drift, stowed) in &all {
         let Some(class) = lib.classes.get(ship.class) else { continue };
         let Some(kit) = arms.of(class) else { continue };
-        let mut cue = Cue::default();
+        let mut cue = Cue { saws_off: stowed && !kit.saws.is_empty(), ..Cue::default() };
         let st = state.entry(e).or_default();
         let idle = health.destroyed || holds_fire(ms, pilot);
         // Arms.
@@ -303,15 +346,6 @@ fn tick(
                     cue.grip[side] = true;
                     cue.hold[side] = contact.map(|c| (target, c, bitten));
                     st.had = true;
-                    // The claw holds the hull: the hulls stay no further apart than the arm reaches (the line shortens, never grows).
-                    if let (Some(c), Some(o)) = (contact, all.iter().find(|o| o.0 == target)) {
-                        let gap = tf.transform_point(at).distance(o.2.transform_point(c));
-                        if gap > kit.grab.reach
-                            && let Ok((_, mut g)) = hooks.get_mut(hook)
-                        {
-                            g.hold_within(tf.translation.distance(o.2.translation) - (gap - kit.grab.reach));
-                        }
-                    }
                 }
             }
             None => {
@@ -325,7 +359,7 @@ fn tick(
                     let preferred = slot.and_then(crate::ship::TargetSlot::target);
                     // Per hostile, boardable, slow enough ship: its gap to the nearest working grip point, and that point.
                     let mut cands: Vec<(Entity, f32, Vec3)> = vec![];
-                    for &(t, tship, ttf, thealth, _, _, _, _, tdrift) in &all {
+                    for &(t, tship, ttf, thealth, _, _, _, _, tdrift, _) in &all {
                         let Some(tclass) = lib.classes.get(tship.class) else { continue };
                         if t == e
                             || thealth.destroyed
@@ -353,7 +387,7 @@ fn tick(
                         info!("arms: {e} grabs {t}");
                         let contact =
                             all.iter().find(|o| o.0 == t).and_then(|o| lib.classes.get(o.1.class).map(|c| nearest_hull(c, o.2, tf.transform_point(tip)).1)).unwrap_or_default();
-                        commands.spawn(Grapple::arm_grip(e, t, kit.grab.time.max(0.05), tip, contact));
+                        commands.spawn(Grapple::arm_grip(e, t, kit.grab.time.max(0.05), tip, contact, kit.grab.dock()));
                         cue.grip[usize::from(tip.x < 0.0)] = true;
                         cue.hold[usize::from(tip.x < 0.0)] = Some((t, contact, false));
                         st.had = true;
@@ -364,7 +398,7 @@ fn tick(
         // Saws.
         st.clocks.resize(kit.saws.len(), 0.0);
         for (i, saw) in kit.saws.iter().enumerate() {
-            let on = !idle && works(class, health, *saw);
+            let on = !idle && !stowed && works(class, health, *saw);
             let at = tf.transform_point(*saw);
             let victims: Vec<Entity> = if on {
                 all.iter()
@@ -390,9 +424,15 @@ fn tick(
                 for o in all.iter().filter(|o| victims.contains(&o.0)) {
                     let Some(vclass) = lib.classes.get(o.1.class) else { continue };
                     let Some(k) = crate::collision::nearest_section(vclass, o.2, at) else { continue };
-                    if let Some(name) = kit.saw.fx_for(&vclass.sections[k].material) {
+                    let material = &vclass.sections[k].material;
+                    if let Some(name) = kit.saw.fx_for(material) {
                         let hit = Transform::from_translation(o.2.transform_point(nearest_hull(vclass, o.2, at).1));
-                        crate::fx::spawn(&mut commands, fxl, name, None, hit, hit, true);
+                        let size = kit.saw.fx_scale_for(material);
+                        if let Some(fx) = crate::fx::spawn(&mut commands, fxl, name, None, hit, hit, true)
+                            && size != 1.0
+                        {
+                            commands.entity(fx).entry::<crate::fx::Fx>().and_modify(move |mut f| f.size_scale = size);
+                        }
                     }
                 }
             }
@@ -441,11 +481,52 @@ fn grab_button(
     }
 }
 
+/// The Saws icon (`SawButton`; `SawPlate` on what shows and hides, `SawLabel` its text).
+#[derive(Component)]
+pub struct SawButton;
+#[derive(Component)]
+pub struct SawPlate;
+#[derive(Component)]
+pub struct SawLabel;
+
+/// The Saws icon shows while the command ship has saws; a click on it or the Saws key stows them or puts them back to work (a
+/// `Kind::Saws` order, so it reaches every machine in a network game). The label says what they are doing.
+#[allow(deprecated, clippy::too_many_arguments)] // Interaction, see pointer.rs
+fn saw_button(
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    binds: Option<Res<crate::bindings::Bindings>>,
+    arms: Res<Arms>,
+    lib: Option<Res<Library>>,
+    me: Query<(Entity, &Ship, Has<SawsOff>), With<crate::ship::PlayerShip>>,
+    buttons: Query<&Interaction, With<SawButton>>,
+    mut plates: Query<&mut Visibility, With<SawPlate>>,
+    mut labels: Query<&mut Text, With<SawLabel>>,
+    mut orders: crate::commands::Orders,
+) {
+    let mine = me.single().ok().filter(|(_, ship, _)| lib.as_deref().and_then(|l| l.classes.get(ship.class)).and_then(|c| arms.of(c)).is_some_and(|k| !k.saws.is_empty()));
+    for mut v in &mut plates {
+        v.set_if_neq(if mine.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+    }
+    let Some((ship, _, off)) = mine else { return };
+    for mut t in &mut labels {
+        let want = if off { "Saws off" } else { "Saws on" };
+        if t.0 != want {
+            t.0 = want.into();
+        }
+    }
+    let clicked = mouse.just_pressed(MouseButton::Left) && buttons.iter().any(crate::pointer::over);
+    let key = binds.is_some_and(|b| b.just_pressed(&keys, crate::bindings::Act::SawToggle));
+    if clicked || key {
+        orders.send(crate::commands::Kind::Saws { ship, on: off });
+    }
+}
+
 pub fn plugin(app: &mut App) {
     if let Some(arms) = Arms::load(crate::assets_dir()) {
         app.insert_resource(arms).init_resource::<Ready>();
         app.add_systems(FixedUpdate, tick.in_set(crate::battle::Step::AlwaysOn).in_set(crate::battle::BattleActive));
-        app.add_systems(Update, grab_button.in_set(crate::battle::BattleActive));
+        app.add_systems(Update, (grab_button, saw_button).in_set(crate::battle::BattleActive));
     }
 }
 
@@ -467,6 +548,7 @@ mod tests {
         assert_eq!(a.arms, vec![Vec3::new(5.0, 2.0, -1.0), Vec3::new(-5.0, 2.0, -1.0)], "model (x, y, z) is Bevy (x, z, -y), and its port copy");
         assert_eq!(a.saws.len(), 2, "the bad point is left out");
         assert_eq!((a.grab.reach, a.grab.player_auto, a.grab.time), (4.0, false, Grab::default().time));
+        assert_eq!((a.grab.pull_speed, a.grab.standoff), (Grab::default().pull_speed, Grab::default().standoff));
         assert_eq!((a.saw.dps, a.saw.bite, a.saw.reach), (10.0, 1.0, Saw::default().reach));
         let b = &arms.ships["Ship_B"];
         assert_eq!(b.arms.len(), 1, "a point on the keel has no copy");
@@ -510,6 +592,7 @@ mod tests {
         assert_eq!(saw.fx_for("Hull Wood"), Some("Splintering_Wood"));
         assert_eq!(saw.fx_for("Iron Plating"), Some("Metal_Sparks"));
         assert_eq!(saw.fx_for("Sail Cloth"), None);
+        assert_eq!((saw.fx_scale_for("Hull Wood"), saw.fx_scale_for("Iron Plating")), (0.8, 1.0), "saw splinters a fifth smaller");
         let tuned = saw_of(&serde_json::json!({"fx": {"Iron": "", "Cloth": "Sparks_Light"}}), &saw);
         assert_eq!((tuned.fx_for("Iron Plating"), tuned.fx_for("Sail Cloth")), (None, Some("Sparks_Light")));
     }
@@ -581,6 +664,11 @@ mod tests {
         assert_eq!((cue.grip, cue.saw), ([true, false], true));
         assert_eq!(cue.hold[0], Some((foe, Vec3::new(-2.0, 1.0, 0.0), false)), "the claw holds the foe's near face, in its frame (still in flight: nothing reels it here)");
         assert_eq!(app.world().resource::<Cuts>().0, vec![(foe, me, 4.0)], "0.6 s of contact: one bite of 8 x 0.5");
+        app.world_mut().entity_mut(me).insert(SawsOff);
+        step(&mut app, 0.6);
+        assert_eq!(app.world().get::<Cue>(me).map(|c| (c.saw, c.saws_off)), Some((false, true)), "stowed, the saw cuts nothing");
+        assert_eq!(app.world().resource::<Cuts>().0.len(), 1);
+        app.world_mut().entity_mut(me).remove::<SawsOff>();
         app.world_mut().entity_mut(foe).get_mut::<Transform>().unwrap().translation.x = 30.0;
         step(&mut app, 0.3);
         assert_eq!(app.world().get::<Cue>(me).map(|c| c.saw), Some(false), "out of reach, the saw idles");

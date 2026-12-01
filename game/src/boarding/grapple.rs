@@ -39,14 +39,18 @@ pub(super) fn ropes(
     out.0.clear();
     let shown = |a: Entity, b: Entity| sensors.as_deref().is_none_or(|s| s.player_sees_both(a, b, mission.as_deref()));
     for g in &hooks {
-        let (Ok((ship, tf, health, guns, _)), Ok((_, ttf, _, _, tb))) = (ships.get(g.grappler), ships.get(g.target)) else { continue };
+        let (Ok((ship, tf, health, guns, _)), Ok((tship, ttf, _, _, tb))) = (ships.get(g.grappler), ships.get(g.target)) else { continue };
         if g.flight > 0.0 || !shown(g.grappler, g.target) {
             continue;
         }
         let harpoon = || harpoons(&lib, ship, health, guns).next().map_or(tf.translation, |(m, _)| tf.transform_point(m.pos));
         let from = g.arm.map_or_else(harpoon, |p| tf.transform_point(p));
         let hull = || tb.into_iter().flat_map(|b| &b.points).map(|p| ttf.transform_point(*p)).nearest_to(from, |a| *a).unwrap_or(ttf.translation);
-        let to = g.contact.map_or_else(hull, |c| ttf.transform_point(c));
+        // Not retail: an arm's line runs to the target's hull point nearest the grip (where its claw is).
+        let to = match (g.arm, lib.classes.get(tship.class)) {
+            (Some(_), Some(tclass)) => ttf.transform_point(crate::arms::nearest_hull(tclass, ttf, from).1),
+            _ => g.contact.map_or_else(hull, |c| ttf.transform_point(c)),
+        };
         out.0.push((from, to, (g.length - tf.translation.distance(ttf.translation)).max(0.0)));
     }
     for &(tower, towee) in mission.as_deref().map_or(&[][..], |m| m.script.tows()) {
@@ -243,6 +247,10 @@ pub(super) fn winch_upkeep(
         }
         // PROVISIONAL: the axis is the nearer of bow-stern and beam; the original picks it from the hull's proportions.
         let crossed = |tf: &Transform, other: Vec3, side: Vec3| (tf.rotation * side).dot(other - tf.translation) <= 0.0;
+        // Not retail: an arm's dock holds rigidly (`winch_pull`): it neither snaps nor reels.
+        if g.dock.is_some() {
+            continue;
+        }
         if distance > g.span + GRAPPLE_SLACK || crossed(atf, btf.translation, g.sides[0]) || crossed(btf, atf.translation, g.sides[1]) {
             info!("grapple: {e} loses {} (centres {distance:.1} apart, bit at {:.1})", g.target, g.span);
             sfx.write(Sfx { name: "rope_break_placeholder".into(), at: Some(atf.translation.lerp(btf.translation, 0.5)), vol: 1.0, max: 600.0 });
@@ -257,12 +265,28 @@ pub(super) fn winch_upkeep(
 }
 
 /// The link keeper's pull (step 7.1): a bitten grapple's hulls are moved toward each other by the excess over the rope's length, split by mass.
-pub(super) fn winch_pull(lib: Res<Library>, hooks: Query<&Grapple>, mut ships: Query<(&Ship, &mut Transform)>) {
-    for g in &hooks {
+/// Not retail: an arm's dock instead carries the target rigidly in the grappler's frame, easing it alongside (`Dock`).
+pub(super) fn winch_pull(time: Res<Time>, lib: Res<Library>, mut hooks: Query<&mut Grapple>, mut ships: Query<(&Ship, &mut Transform)>) {
+    let dt = time.delta_secs();
+    for mut g in &mut hooks {
         if g.flight > 0.0 || g.span <= 0.0 {
             continue;
         }
-        let Ok([(a, mut atf), (b, mut btf)]) = ships.get_many_mut([g.grappler, g.target]) else { continue };
+        let (arm, grappler, target) = (g.arm.unwrap_or_default(), g.grappler, g.target);
+        let Ok([(a, mut atf), (b, mut btf)]) = ships.get_many_mut([grappler, target]) else { continue };
+        if let Some(dock) = g.dock.as_mut() {
+            let rel = *dock.rel.get_or_insert_with(|| Transform {
+                translation: atf.rotation.inverse() * (btf.translation - atf.translation),
+                rotation: atf.rotation.inverse() * btf.rotation,
+                scale: btf.scale,
+            });
+            let goal = alongside(&lib.classes[a.class], &lib.classes[b.class], arm, &rel, dock.standoff);
+            let next = ease_pose(&rel, &goal, dock.speed * dt, dock.turn.to_radians() * dt);
+            dock.rel = Some(next);
+            btf.translation = atf.translation + atf.rotation * next.translation;
+            btf.rotation = atf.rotation * next.rotation;
+            continue;
+        }
         let axis = (btf.translation - atf.translation).with_y(0.0);
         let distance = axis.length();
         if distance > g.length && distance > 1e-3 {

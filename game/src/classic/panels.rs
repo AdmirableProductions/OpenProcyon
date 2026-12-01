@@ -807,29 +807,47 @@ fn commands_window(commands: &mut Commands, c: &Ctx, root: Entity, screen_w: f32
     }
 }
 
-/// Not retail: the arm Grab icon (only with `arms::Arms`, from the `pirate_grapple` mod): the options menu's Grapple art and "Grab"
-/// on a tooltip plate beside the main bar's right end (above the game-speed plate when there is one), shown only while the command
-/// ship's arm can take hold of a ship (`arms::grab_button` shows it and acts on the click).
-#[allow(deprecated)] // Interaction, see pointer.rs
+/// Not retail: the arm Grab icon and the Saws icon (only with `arms::Arms`, from the `pirate_grapple` mod): the options menu's
+/// Grapple art and "Grab", and its Stop art and the saws' state, on tooltip plates beside the main bar's right end (above the
+/// game-speed plate when there is one, the Saws plate above the Grab plate). The Grab plate shows only while the command ship's arm
+/// can take hold of a ship (`arms::grab_button`), the Saws plate while it has saws (`arms::saw_button`); those act on the clicks.
 fn grab_plate(commands: &mut Commands, c: &Ctx, fonts: Option<&crate::sprites::Fonts>, root: Entity, bar_right: f32, above_speed: bool) {
-    use crate::arms::{GrabButton, GrabPlate};
-    let name = "OPTIONS_MENU_BUTTON_GRAPPLE_START";
+    use crate::arms::{GrabButton, GrabPlate, SawButton, SawLabel, SawPlate};
+    let plate_h = c.size_of("ToolTipBackdrop_Center").y;
+    let lift = 6.0 + if above_speed { plate_h + 6.0 } else { 0.0 };
+    mod_plate(commands, c, fonts, root, (bar_right, lift), "OPTIONS_MENU_BUTTON_GRAPPLE_START", (GrabPlate, GrabButton, ()), "Grab");
+    let up = lift + plate_h.max(36.0) + 6.0;
+    mod_plate(commands, c, fonts, root, (bar_right, up), "OPTIONS_MENU_BUTTON_STOP", (SawPlate, SawButton, SawLabel), "Saws on");
+}
+
+/// One mod icon plate at `(x, lift)` (its left edge, its height off the bottom): `name`'s art as the button and `text` beside it,
+/// hidden until its system shows it; `marks` are the plate's, the button's and the label's markers.
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn mod_plate(
+    commands: &mut Commands,
+    c: &Ctx,
+    fonts: Option<&crate::sprites::Fonts>,
+    root: Entity,
+    (bar_right, lift): (f32, f32),
+    name: &str,
+    marks: (impl Component, impl Component, impl Bundle),
+    text: &str,
+) {
     let (Some(art), Some(states)) = (c.sprite(name), c.states(name)) else { return };
     let plate_h = c.size_of("ToolTipBackdrop_Center").y;
     let (w, b) = (110.0, 36.0);
     let h = plate_h.max(b);
-    let lift = 6.0 + if above_speed { plate_h + 6.0 } else { 0.0 };
-    let plate = commands.spawn((GrabPlate, Visibility::Hidden, Node { top: Val::Auto, bottom: px(lift, c.s), ..c.abs(bar_right + 6.0, 0.0, Vec2::new(w, h)) }, ChildOf(root))).id();
+    let plate = commands.spawn((marks.0, Visibility::Hidden, Node { top: Val::Auto, bottom: px(lift, c.s), ..c.abs(bar_right + 6.0, 0.0, Vec2::new(w, h)) }, ChildOf(root))).id();
     if let Some(back) = crate::sprites::slice(c.assets, "tooltip", c.hud.skin, "nocursor") {
         commands.spawn((back, c.abs(b / 2.0, (h - plate_h) / 2.0, Vec2::new(w - b / 2.0, plate_h)), ChildOf(plate), Solid, Interaction::None, FocusPolicy::Block));
     }
     let (mut img, node) = c.put_box(&art, 0.0, (h - b) / 2.0, Vec2::splat(b));
     img.image_mode = NodeImageMode::Stretch;
-    commands.spawn((GrabButton, img, node, states, ChildOf(plate), Solid, Interaction::None, FocusPolicy::Block));
+    commands.spawn((marks.1, img, node, states, ChildOf(plate), Solid, Interaction::None, FocusPolicy::Block));
     let Some(font) = fonts.and_then(|f| f.0.get("UniversBold14")) else { return };
     let label = Node { justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..c.abs(b, 0.0, Vec2::new(w - b, h)) };
     commands.spawn((label, ChildOf(plate))).with_children(|p| {
-        p.spawn(font.text("Grab", c.s, Color::srgb(0.25, 0.12, 0.03)));
+        p.spawn((marks.2, font.text(text, c.s, Color::srgb(0.25, 0.12, 0.03))));
     });
 }
 

@@ -3,5 +3,5 @@
   "name": "Pirate arms and saws",
   "version": "0.1",
   "category": "Gameplay",
-  "description": "Not in the original game: changes battles. Pirate ships with arms (Galleon, Barque, Assault Cutter, Gunboat, Fast Attack) grab hostile ships that come within a few units and hold them for boarding, like a short grapple (on their own, yours too; the Grab icon beside the command bar or T grabs at once), keeping them within arm's reach. Pirate saws (Carrack, Schooner, Fast Attack) cut a hostile hull in contact, throwing wood splinters or sparks. Tick the Enhanced look too to see the arms reach and the saws spin. All numbers are in data/arms.json."
+  "description": "Not in the original game: changes battles. Pirate ships with arms (Galleon, Barque, Assault Cutter, Gunboat, Fast Attack) grab hostile ships that come within a few units and hold them for boarding, like a short grapple (on their own, yours too; the Grab icon beside the command bar or T grabs at once), reeling them in slowly to lie alongside. Pirate saws (Carrack, Schooner, Fast Attack) cut a hostile hull in contact, throwing wood splinters or sparks; the Saws icon or Y stows yours for boarding. Tick the Enhanced look too to see the arms reach and the saws spin. All numbers are in data/arms.json."
 }

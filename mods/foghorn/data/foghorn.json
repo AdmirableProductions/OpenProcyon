@@ -44,9 +44,9 @@
       0.55,
       0.12
     ],
-    "alpha": 1.0,
-    "emissive": 1.3,
-    "fade": 0.25,
+    "alpha": 0.9,
+    "emissive": 0.45,
+    "fade": 0.3,
     "muzzle_pulse": 8.0,
     "hull": [
       40.0,
@@ -74,10 +74,10 @@
       0.85,
       1.0
     ],
-    "alpha": 1.0,
-    "emissive": 1.6,
-    "fade": 0.25,
-    "muzzle_pulse": 6.0,
+    "alpha": 0.9,
+    "emissive": 0.55,
+    "fade": 0.3,
+    "muzzle_pulse": 8.0,
     "hull": [
       10.0,
       16.0

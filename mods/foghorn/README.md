@@ -5,7 +5,7 @@ Not in the original game. A gameplay mod, unticked by default (Mods screen, cate
 
 A **Foghorn** is a bow-mounted sonic weapon on the same slot type as the Nova cannon (`Non-Selectable Special Mount`). That
 mount cannot be swapped in outfitting (the Nova itself cannot), so the mod adds the gun to a few ships' loadouts instead of
-offering it as a buyable option. It uses the Nova mortar's turret model and fires several bright additive rings (amber for Low, cyan for High) that travel
+offering it as a buyable option. It uses the Nova mortar's turret model and fires several thin bright ring outlines (amber for Low, cyan for High) that travel
 from the bow to max range, with a short muzzle pulse, the retail gravity-charge fire sound, and a scaled etherium-shock impact.
 
 - **Ships:** Navy Man-O-War and Frigate, Pirate Galleon and Barque, Procyon Man-O-War and Frigate. Each gets a new bow mount;
@@ -21,3 +21,4 @@ from the bow to max range, with a short muzzle pulse, the retail gravity-charge 
   panic fire, as with any other direct-fire gun.
 
 All numbers are provisional and live in `data/foghorn.json`. See docs/modding.md ("Foghorn sonic weapon").
+

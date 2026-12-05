@@ -883,7 +883,7 @@ on the held point (open while reaching, shut once it bites) and tracks it, a cut
 A mod that ships `data/foghorn.json` (the bundled `foghorn` mod, unticked by default) adds a bow-mounted sonic Foghorn
 (`game/src/foghorn.rs`; nothing runs without the file). The gun uses the Nova cannon's `Non-Selectable Special Mount` type and
 turret model. That mount cannot be swapped in outfitting, so the file lists the ships that carry it rather than offering it as a
-buyable option. A shot is a cone of expanding additive rings, not a shell. Low frequency (amber) knocks ships back and
+buyable option. A shot is a cone of expanding thin ring outlines (open centres), not a shell. Low frequency (amber) knocks ships back and
 slows them (the energy-net factor); High frequency (cyan) damages sails and stuns gunners so they reload more slowly. The player switches
 mode with the Horn plate or the Foghorn Frequency key (H). Computer ships pick High when the target is farther than `ai_high_beyond`.
 Ring size, glow (`emissive`), end fade, muzzle pulse and the impact effect (`impact_fx`, `impact_scale`) are set in the file.
@@ -997,3 +997,4 @@ before they look at it.
 
 If none of this explains it: open `<user data dir>/logs/openprocyon.log`, read from the bottom up for the first `WARN`, `ERROR`
 or panic line, then reduce the mod to the one file that shows it before asking anyone.
+

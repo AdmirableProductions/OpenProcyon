@@ -25,8 +25,11 @@ pub const GUN: &str = "Gun_Foghorn";
 pub const BULLET: &str = "Bullet_Foghorn";
 
 const BOW_BANKS: [usize; 9] = [73, 72, 74, 71, 70, 75, 76, 68, 67];
-/// Minor radius of the unit ring mesh (`setup_meshes`). World tube height is `ring_size`.
-const RING_MINOR: f32 = 0.02;
+/// Unit annulus: outer radius 1, inner `RING_INNER`. Scaled by the cone radius so the centre is empty.
+const RING_INNER: f32 = 0.97;
+/// Starting ring radius (about a bow's width) so the first outlines are visible.
+const RING_BOW: f32 = 5.0;
+const PULSE_SECS: f32 = 0.2;
 
 fn num(v: &Value, default: f32) -> f32 {
     v.as_f64().map_or(default, |x| x as f32)
@@ -114,8 +117,8 @@ fn default_low() -> Mode {
         ring_size: 1.6,
         color: Vec3::new(1.0, 0.55, 0.12),
         alpha: 1.0,
-        emissive: 1.3,
-        fade: 0.25,
+        emissive: 0.45,
+        fade: 0.3,
         muzzle_pulse: 8.0,
         hull: [40.0, 60.0],
         cloth: [20.0, 30.0],
@@ -137,9 +140,9 @@ fn default_high() -> Mode {
         ring_size: 1.1,
         color: Vec3::new(0.15, 0.85, 1.0),
         alpha: 1.0,
-        emissive: 1.6,
-        fade: 0.25,
-        muzzle_pulse: 6.0,
+        emissive: 0.55,
+        fade: 0.3,
+        muzzle_pulse: 8.0,
         hull: [10.0, 16.0],
         cloth: [40.0, 60.0],
         knock: 8.0,
@@ -470,12 +473,13 @@ fn travel_fade(dist: f32, range: f32, fade: f32) -> f32 {
 }
 
 fn glow_material(color: Vec3, gain: f32, alpha: f32) -> StandardMaterial {
-    let rgb = color * gain;
+    // Blend, not Add: additive unlit + emissive filled the annulus hole with bloom.
+    let emit = (gain * 0.35).max(0.0);
     StandardMaterial {
-        base_color: Color::LinearRgba(LinearRgba::new(rgb.x, rgb.y, rgb.z, alpha)),
-        emissive: LinearRgba::rgb(rgb.x, rgb.y, rgb.z),
+        base_color: Color::LinearRgba(LinearRgba::new(color.x, color.y, color.z, alpha)),
+        emissive: LinearRgba::rgb(color.x * emit, color.y * emit, color.z * emit),
         unlit: true,
-        alpha_mode: AlphaMode::Add,
+        alpha_mode: AlphaMode::Blend,
         cull_mode: None,
         double_sided: true,
         ..default()
@@ -483,10 +487,15 @@ fn glow_material(color: Vec3, gain: f32, alpha: f32) -> StandardMaterial {
 }
 
 fn tint(mat: &mut StandardMaterial, color: Vec3, gain: f32, alpha: f32, fade: f32) {
-    let rgb = color * gain * fade;
+    let emit = (gain * 0.35 * fade).max(0.0);
     let a = (alpha * fade).clamp(0.0, 1.0);
-    mat.base_color = Color::LinearRgba(LinearRgba::new(rgb.x, rgb.y, rgb.z, a));
-    mat.emissive = LinearRgba::rgb(rgb.x, rgb.y, rgb.z);
+    mat.base_color = Color::LinearRgba(LinearRgba::new(color.x, color.y, color.z, a));
+    mat.emissive = LinearRgba::rgb(color.x * emit, color.y * emit, color.z * emit);
+}
+
+fn face_dir(dir: Vec3) -> Quat {
+    // Annulus lies in XY with its hole along +Z; face it along the wave so it reads as a sound-wave front.
+    Quat::from_rotation_arc(Vec3::Z, dir)
 }
 
 /// Scales a just-spawned impact effect (`Fx::size_scale`).
@@ -588,7 +597,7 @@ fn dress_waves(
         }
         let mode = fog.mode(wave.high);
         let mesh = meshes.ring.clone();
-        let pulse_mat = mats.add(glow_material(mode.color, mode.emissive * 1.4, mode.alpha));
+        let pulse_mat = mats.add(glow_material(mode.color, mode.emissive, mode.alpha));
         commands
             .entity(e)
             .with_children(|c| {
@@ -628,7 +637,6 @@ fn tick_waves(
     mut nets: Query<&mut crate::combat::Netted>,
 ) {
     let dt = time.delta_secs();
-    let rot = |dir: Vec3| Quat::from_rotation_arc(Vec3::Y, dir);
     for (e, mut wave, children) in &mut waves {
         let mode = fog.mode(wave.high).clone();
         wave.age += dt;
@@ -636,16 +644,15 @@ fn tick_waves(
         if let Some(children) = children {
             for child in children.iter() {
                 if let Ok((_, mut tf, mut vis, handle)) = pulses.get_mut(child) {
-                    const PULSE: f32 = 0.35;
-                    if wave.age > PULSE || mode.muzzle_pulse <= 0.0 {
+                    if wave.age > PULSE_SECS || mode.muzzle_pulse <= 0.0 {
                         *vis = Visibility::Hidden;
                     } else {
-                        let t = (wave.age / PULSE).clamp(0.0, 1.0);
-                        let size = mode.muzzle_pulse * (0.35 + 0.65 * t);
-                        *tf = Transform { translation: Vec3::ZERO, rotation: rot(wave.dir), scale: Vec3::new(size, (mode.ring_size / RING_MINOR).max(0.5), size) };
+                        let t = (wave.age / PULSE_SECS).clamp(0.0, 1.0);
+                        let size = mode.muzzle_pulse * (0.55 + 0.45 * t);
+                        *tf = Transform { translation: Vec3::ZERO, rotation: face_dir(wave.dir), scale: Vec3::splat(size) };
                         *vis = Visibility::Inherited;
                         if let Some(mut mat) = mats.get_mut(handle) {
-                            tint(&mut mat, mode.color, mode.emissive * 1.4, mode.alpha, 1.0 - t);
+                            tint(&mut mat, mode.color, mode.emissive, mode.alpha, 1.0 - t);
                         }
                     }
                     continue;
@@ -657,9 +664,8 @@ fn tick_waves(
                     continue;
                 }
                 let dist = mode.speed * t;
-                let radius = (dist * ops::tan(mode.cone_rad())).max(1.0);
-                // Local offset: the wave entity is already at `origin`. Using a world position here hid the rings.
-                *tf = Transform { translation: wave.dir * dist, rotation: rot(wave.dir), scale: Vec3::new(radius, (mode.ring_size / RING_MINOR).max(0.5), radius) };
+                let radius = (dist * ops::tan(mode.cone_rad())).max(RING_BOW);
+                *tf = Transform { translation: wave.dir * dist, rotation: face_dir(wave.dir), scale: Vec3::splat(radius) };
                 *vis = Visibility::Inherited;
                 if let Some(mut mat) = mats.get_mut(handle) {
                     tint(&mut mat, mode.color, mode.emissive, mode.alpha, travel_fade(dist, mode.range, mode.fade));
@@ -739,8 +745,9 @@ pub fn plugin(app: &mut App) {
 }
 
 fn setup_meshes(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
-    // Major 1, minor RING_MINOR: scale XZ by the cone radius and Y by ring_size / RING_MINOR so the tube stays a ring, not a ball.
-    commands.insert_resource(HornMeshes { ring: meshes.add(Torus::new(1.0, RING_MINOR)) });
+    // Flat annulus (hole is empty geometry). Torus::new is (inner, outer); the old (1.0, RING_MINOR) call was reversed and bloated into discs.
+    let ring = Annulus::new(RING_INNER, 1.0).mesh().resolution(72).build();
+    commands.insert_resource(HornMeshes { ring: meshes.add(ring) });
 }
 
 #[cfg(test)]

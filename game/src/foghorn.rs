@@ -441,18 +441,19 @@ fn toggle(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     binds: Option<Res<Bindings>>,
-    me: Query<(Entity, Option<&FreqMode>), With<crate::PlayerShip>>,
+    me: Query<Entity, With<crate::PlayerShip>>,
     buttons: Query<&Interaction, With<HornButton>>,
     mut plates: Query<&mut Visibility, With<HornPlate>>,
     mut labels: Query<&mut Text, With<HornLabel>>,
     mut modes: Query<&mut FreqMode>,
 ) {
-    let offer = me.single().ok().filter(|(_, m)| m.is_some());
+    // One FreqMode query only: a second read query would conflict (B0001).
+    let offer = me.single().ok().filter(|&ship| modes.contains(ship));
     for mut v in &mut plates {
         v.set_if_neq(if offer.is_some() { Visibility::Inherited } else { Visibility::Hidden });
     }
-    let Some((ship, current)) = offer else { return };
-    let high = current.is_some_and(|m| m.high);
+    let Some(ship) = offer else { return };
+    let high = modes.get(ship).is_ok_and(|m| m.high);
     let text = if high { "Horn: High" } else { "Horn: Low" };
     for mut t in &mut labels {
         if t.0 != text {
@@ -516,8 +517,8 @@ fn tick_waves(
     mut hits: MessageWriter<Hit>,
     mut sfx: MessageWriter<Sfx>,
     mut waves: Query<(Entity, &mut Wave, Option<&Children>)>,
-    mut rings: Query<(&Ring, &mut Transform, &mut Visibility)>,
-    mut ships: Query<(Entity, &Transform, &Ship, &mut Health, &mut Drift, Option<&crate::campaign::MissionShip>, Option<&Stun>), Without<Wave>>,
+    mut rings: Query<(&Ring, &mut Transform, &mut Visibility), Without<Ship>>,
+    mut ships: Query<(Entity, &Transform, &Ship, &mut Health, &mut Drift, Option<&crate::campaign::MissionShip>, Option<&Stun>), (Without<Wave>, Without<Ring>)>,
     mut nets: Query<&mut crate::combat::Netted>,
 ) {
     let dt = time.delta_secs();
@@ -648,5 +649,22 @@ mod tests {
         assert_eq!(reload_scale(None), 1.0);
         assert_eq!(reload_scale(Some(&Stun { left: 2.0, reload: 2.5 })), 2.5);
         assert_eq!(reload_scale(Some(&Stun { left: 0.0, reload: 2.5 })), 1.0);
+    }
+
+    fn initialize_system<M>(world: &mut World, sys: impl IntoSystem<(), (), M>) {
+        let mut system = IntoSystem::into_system(sys);
+        system.initialize(world);
+    }
+
+    #[test]
+    fn foghorn_systems_initialize_without_query_conflicts() {
+        let mut world = World::new();
+        initialize_system(&mut world, tick_stun);
+        initialize_system(&mut world, ensure_mode);
+        initialize_system(&mut world, ai_mode);
+        initialize_system(&mut world, toggle);
+        initialize_system(&mut world, dress_waves);
+        initialize_system(&mut world, tick_waves);
+        initialize_system(&mut world, setup_meshes);
     }
 }

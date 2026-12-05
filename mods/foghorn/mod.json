@@ -1,7 +1,7 @@
 {
   "id": "foghorn",
   "name": "Foghorn",
-  "version": "0.1",
+  "version": "0.2",
   "category": "Gameplay",
-  "description": "Not in the original game: changes battles. A bow-mounted sonic Foghorn on a few large ships (Navy Man-O-War and Frigate, Pirate Galleon and Barque, Procyon Man-O-War and Frigate), on the same Non-Selectable Special Mount type as the Nova cannon. It fires expanding sound-wave rings: Low frequency (wide, short-mid range) does moderate hull damage, knocks ships back and slows them; High frequency (narrow, longer range) does little hull damage but hurts sails and stuns gunners so they reload slower. Press H or the Horn plate to switch. Computer ships pick the mode by range. All numbers are in data/foghorn.json."
+  "description": "Not in the original game: changes battles. Adds a Foghorn copy of six large hulls (Navy Man-O-War and Frigate, Pirate Galleon and Barque, Procyon Man-O-War and Frigate) without changing the originals. The bow horn is its own brass model and fires a sound packet whose rings swell and shrink: Low (wide) does moderate hull damage, knocks ships back and slows them; High (tight) does little hull damage but hurts sails and stuns gunners so they reload slower. The copies are in the fleet list and a computer fleet can buy them. Press H or the Horn plate to switch. All numbers are in data/foghorn.json."
 }

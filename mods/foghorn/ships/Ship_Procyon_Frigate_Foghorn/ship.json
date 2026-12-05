@@ -1,0 +1,7 @@
+{
+  "extends": "Ship_Procyon_Frigate",
+  "model": "Ship_Procyon_Frigate",
+  "geometry": "Ship_Procyon_Frigate",
+  "display_name": "FOGHORN_PROCYON_FRIGATE",
+  "skirmish": true
+}

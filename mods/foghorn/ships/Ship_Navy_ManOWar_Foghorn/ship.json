@@ -1,0 +1,7 @@
+{
+  "extends": "Ship_Navy_ManOWar",
+  "model": "Ship_Navy_ManOWar",
+  "geometry": "Ship_Navy_ManOWar",
+  "display_name": "FOGHORN_NAVY_MANOWAR",
+  "skirmish": true
+}

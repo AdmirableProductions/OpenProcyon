@@ -1,0 +1,7 @@
+{
+  "extends": "Ship_Pirate_Barque",
+  "model": "Ship_Pirate_Barque",
+  "geometry": "Ship_Pirate_Barque",
+  "display_name": "FOGHORN_PIRATE_BARQUE",
+  "skirmish": true
+}

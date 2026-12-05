@@ -1,0 +1,7 @@
+{
+  "extends": "Ship_Procyon_ManOWar",
+  "model": "Ship_Procyon_ManOWar",
+  "geometry": "Ship_Procyon_ManOWar",
+  "display_name": "FOGHORN_PROCYON_MANOWAR",
+  "skirmish": true
+}

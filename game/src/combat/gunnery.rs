@@ -97,6 +97,12 @@ impl GunStates {
         &self.0[index].gun
     }
 
+    /// Not retail: each mount's gun name and the barrel entity that pitches. A mod hangs its own mesh there
+    /// (`foghorn` builds its horn on this) instead of a second copy of the retail turret hierarchy.
+    pub fn barrels(&self) -> impl Iterator<Item = (&str, Entity)> + '_ {
+        self.0.iter().map(|g| (g.gun.as_str(), g.barrel))
+    }
+
     pub fn replace(&mut self, commands: &mut Commands, assets: &AssetServer, lib: &Library, ship: Entity, mount: &crate::data::Mount, index: usize, gun: &str) {
         commands.entity(self.0[index].root).try_despawn();
         self.0[index] = spawn_gun(commands, assets, lib, ship, mount, gun);

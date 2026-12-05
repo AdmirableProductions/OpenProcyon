@@ -17,8 +17,6 @@
   "impact_fx": "Damage_EtheriumShock_Wood",
   "impact_scale": 2.5,
   "visual": {
-    "base": "gun_NovaMortarGun_Layer1.glb",
-    "barrel": "gun_NovaMortarGun_Layer1.glb",
     "pivot": [
       0.0,
       0.0,
@@ -27,15 +25,23 @@
     "muzzles": [
       [
         0.0,
-        0.93,
-        2.42
+        2.8,
+        0.0
       ]
-    ]
+    ],
+    "horn": {
+      "length": 2.8,
+      "bell_radius": 0.62,
+      "throat_radius": 0.16,
+      "mount_radius": 0.36,
+      "mount_length": 0.34,
+      "flare": 0.12
+    }
   },
   "low": {
     "range": 200.0,
     "speed": 55.0,
-    "cone": 40.0,
+    "peak_radius": 48.0,
     "rings": 4,
     "ring_gap": 0.22,
     "ring_size": 1.6,
@@ -65,7 +71,7 @@
   "high": {
     "range": 280.0,
     "speed": 90.0,
-    "cone": 18.0,
+    "peak_radius": 18.0,
     "rings": 4,
     "ring_gap": 0.16,
     "ring_size": 1.1,
@@ -93,7 +99,7 @@
     "stun_reload": 2.5
   },
   "ships": {
-    "Ship_Navy_ManOWar": {
+    "Ship_Navy_ManOWar_Foghorn": {
       "pos": [
         0.0,
         13.2,
@@ -102,7 +108,7 @@
       "bank": 73,
       "layer": "NavyManowarShip_Layer3"
     },
-    "Ship_Navy_Frigate": {
+    "Ship_Navy_Frigate_Foghorn": {
       "pos": [
         0.0,
         8.4,
@@ -111,7 +117,7 @@
       "bank": 73,
       "layer": "NavyFrigateShip_Layer6"
     },
-    "Ship_Pirate_Galleon": {
+    "Ship_Pirate_Galleon_Foghorn": {
       "pos": [
         0.0,
         11.0,
@@ -120,7 +126,7 @@
       "bank": 73,
       "layer": "PirateGalleonShip_Layer4"
     },
-    "Ship_Pirate_Barque": {
+    "Ship_Pirate_Barque_Foghorn": {
       "pos": [
         0.0,
         8.8,
@@ -129,7 +135,7 @@
       "bank": 72,
       "layer": "PirateBarqueShip_Layer4"
     },
-    "Ship_Procyon_ManOWar": {
+    "Ship_Procyon_ManOWar_Foghorn": {
       "pos": [
         0.0,
         11.2,
@@ -138,7 +144,7 @@
       "bank": 73,
       "layer": "ProcyonManowarShip_Layer3"
     },
-    "Ship_Procyon_Frigate": {
+    "Ship_Procyon_Frigate_Foghorn": {
       "pos": [
         0.0,
         8.7,

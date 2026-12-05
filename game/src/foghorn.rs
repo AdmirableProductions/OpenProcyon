@@ -16,7 +16,7 @@ use crate::bindings::{Act, Bindings};
 use crate::collision::Drift;
 use crate::combat::{DamageScale, GunDef, GunStates, Health, Hit, Library, SimRng, Transient, damage_section, material_key};
 use crate::data::{BulletDef, Class, GunFamily, Mount, Payload};
-use crate::fx::{self, FxLib};
+use crate::fx::{self, Fx, FxLib};
 use crate::{Joining, Scenario, Ship, Side};
 
 /// Gun entry installed from `data/foghorn.json`.
@@ -25,6 +25,8 @@ pub const GUN: &str = "Gun_Foghorn";
 pub const BULLET: &str = "Bullet_Foghorn";
 
 const BOW_BANKS: [usize; 9] = [73, 72, 74, 71, 70, 75, 76, 68, 67];
+/// Minor radius of the unit ring mesh (`setup_meshes`). World tube height is `ring_size`.
+const RING_MINOR: f32 = 0.02;
 
 fn num(v: &Value, default: f32) -> f32 {
     v.as_f64().map_or(default, |x| x as f32)
@@ -51,9 +53,16 @@ pub struct Mode {
     pub cone: f32,
     pub rings: u32,
     pub ring_gap: f32,
+    /// Tube thickness of each ring, in world units.
     pub ring_size: f32,
     pub color: Vec3,
     pub alpha: f32,
+    /// Additive glow gain on the rings.
+    pub emissive: f32,
+    /// Fraction of range at the end over which the rings fade out.
+    pub fade: f32,
+    /// World size of the brief muzzle pulse.
+    pub muzzle_pulse: f32,
     pub hull: [f32; 2],
     pub cloth: [f32; 2],
     pub knock: f32,
@@ -77,6 +86,9 @@ impl Mode {
             ring_size: num(&v["ring_size"], d.ring_size).max(0.02),
             color: color(&v["color"], d.color),
             alpha: num(&v["alpha"], d.alpha).clamp(0.05, 1.0),
+            emissive: num(&v["emissive"], d.emissive).max(0.0),
+            fade: num(&v["fade"], d.fade).clamp(0.0, 0.95),
+            muzzle_pulse: num(&v["muzzle_pulse"], d.muzzle_pulse).max(0.0),
             hull: pair(&v["hull"], d.hull),
             cloth: pair(&v["cloth"], d.cloth),
             knock: num(&v["knock"], d.knock).max(0.0),
@@ -94,19 +106,22 @@ impl Mode {
 
 fn default_low() -> Mode {
     Mode {
-        range: 130.0,
-        speed: 45.0,
-        cone: 35.0,
+        range: 200.0,
+        speed: 55.0,
+        cone: 40.0,
         rings: 4,
-        ring_gap: 0.18,
-        ring_size: 0.35,
-        color: Vec3::new(1.0, 0.72, 0.25),
-        alpha: 0.35,
-        hull: [12.0, 18.0],
-        cloth: [8.0, 12.0],
-        knock: 10.0,
-        slow_time: 6.0,
-        slow: 0.35,
+        ring_gap: 0.22,
+        ring_size: 1.6,
+        color: Vec3::new(1.0, 0.55, 0.12),
+        alpha: 1.0,
+        emissive: 1.3,
+        fade: 0.25,
+        muzzle_pulse: 8.0,
+        hull: [40.0, 60.0],
+        cloth: [20.0, 30.0],
+        knock: 28.0,
+        slow_time: 7.0,
+        slow: 0.5,
         stun_time: 0.0,
         stun_reload: 1.0,
         sound: None,
@@ -114,17 +129,20 @@ fn default_low() -> Mode {
 }
 fn default_high() -> Mode {
     Mode {
-        range: 230.0,
-        speed: 95.0,
-        cone: 12.0,
-        rings: 5,
-        ring_gap: 0.1,
-        ring_size: 0.15,
-        color: Vec3::new(0.55, 0.85, 1.0),
-        alpha: 0.4,
-        hull: [3.0, 6.0],
-        cloth: [16.0, 22.0],
-        knock: 2.0,
+        range: 280.0,
+        speed: 90.0,
+        cone: 18.0,
+        rings: 4,
+        ring_gap: 0.16,
+        ring_size: 1.1,
+        color: Vec3::new(0.15, 0.85, 1.0),
+        alpha: 1.0,
+        emissive: 1.6,
+        fade: 0.25,
+        muzzle_pulse: 6.0,
+        hull: [10.0, 16.0],
+        cloth: [40.0, 60.0],
+        knock: 8.0,
         slow_time: 0.0,
         slow: 0.0,
         stun_time: 8.0,
@@ -152,6 +170,8 @@ pub struct Foghorn {
     pub ai_high_beyond: f32,
     pub sound: (String, f32, f32),
     pub hit_sound: (String, f32, f32),
+    pub impact_fx: String,
+    pub impact_scale: f32,
     pub base: Option<String>,
     pub barrel: Option<String>,
     pub pivot: Vec3,
@@ -185,7 +205,9 @@ impl Foghorn {
             thickness: num(&v["thickness"], 8.0).max(1.0),
             ai_high_beyond: num(&v["ai_high_beyond"], 110.0).max(0.0),
             sound: sound(&v["sound"], ("Weapon_GravCharge_Fire".into(), 0.95, 800.0)),
-            hit_sound: sound(&v["hit_sound"], ("Damage_EtheriumShock_Wood".into(), 0.7, 500.0)),
+            hit_sound: sound(&v["hit_sound"], ("Damage_EtheriumShock_Wood".into(), 0.85, 600.0)),
+            impact_fx: v["impact_fx"].as_str().unwrap_or("Damage_EtheriumShock_Wood").to_string(),
+            impact_scale: num(&v["impact_scale"], 2.5).max(0.5),
             base: visual["base"].as_str().map(str::to_string),
             barrel: visual["barrel"].as_str().map(str::to_string),
             pivot: visual["pivot"].as_array().filter(|a| a.len() == 3).map(|a| crate::data::conv(num(&a[0], 0.0), num(&a[1], 0.0), num(&a[2], 0.0))).unwrap_or(Vec3::ZERO),
@@ -369,10 +391,27 @@ pub fn try_launch(
     }
     let Some(fog) = fog else { return false };
     let high = modes.is_some_and(|m| m.high);
+    spawn_wave(commands, fog, fxl, sfx, from, dir, side, shooter, high, g.muzzle_fx.as_deref().zip(mgt).map(|(n, mg)| (n, mz, mg)));
+    true
+}
+
+/// Spawn a travelling Foghorn wave at `from` along `dir` (flattened onto the horizontal plane).
+pub fn spawn_wave(
+    commands: &mut Commands,
+    fog: &Foghorn,
+    fxl: &FxLib,
+    sfx: &mut MessageWriter<Sfx>,
+    from: Vec3,
+    dir: Vec3,
+    side: Side,
+    shooter: Entity,
+    high: bool,
+    muzzle: Option<(&str, Entity, GlobalTransform)>,
+) {
     let mode = fog.mode(high);
     let (name, vol, max) = mode.sound.as_ref().unwrap_or(&fog.sound);
     sfx.write(Sfx { name: name.clone(), at: Some(from), vol: *vol, max: *max });
-    if let (Some(n), Some(mg)) = (&g.muzzle_fx, mgt) {
+    if let Some((n, mz, mg)) = muzzle {
         fx::spawn_with(commands, fxl, n, Some(mz), Transform::default(), mg.compute_transform(), false, fx::Origin { host: Some(shooter), ..default() });
     }
     let dir = dir.normalize_or(Vec3::NEG_Z).with_y(0.0).normalize_or(Vec3::NEG_Z);
@@ -384,9 +423,9 @@ pub fn try_launch(
         Scenario,
         Joining,
     ));
-    true
 }
 
+/// A point lies in the travelling front slab of a cone (the unflattened test, used by unit checks).
 pub fn in_front(offset: Vec3, dir: Vec3, reach: f32, thick: f32, half: f32) -> bool {
     let along = offset.dot(dir);
     if along < (reach - thick).max(0.0) || along > reach || along <= 0.0 {
@@ -394,6 +433,70 @@ pub fn in_front(offset: Vec3, dir: Vec3, reach: f32, thick: f32, half: f32) -> b
     }
     let sideways = (offset - dir * along).length();
     sideways <= along * ops::tan(half)
+}
+
+/// Whether a ship's origin, plus a hull radius, is inside the wave front. The cone is horizontal so a raised muzzle does not miss.
+pub fn wave_hits(origin: Vec3, dir: Vec3, reach: f32, thick: f32, half: f32, target: Vec3, radius: f32) -> bool {
+    let dir = dir.with_y(0.0).normalize_or(Vec3::NEG_Z);
+    let offset = (target - origin).with_y(0.0);
+    let along = offset.dot(dir);
+    let depth = thick.max(1.0) + radius;
+    if along <= 0.0 || along < (reach - depth).max(0.0) || along > reach + radius {
+        return false;
+    }
+    let sideways = (offset - dir * along).length();
+    sideways <= along * ops::tan(half) + radius
+}
+
+/// Apply one wave's hull and sail rolls to every section. Returns the total hit-point loss.
+pub fn apply_wave_damage(class: &crate::data::Class, hp: &mut Health, mode: &Mode, scale: f32, invuln: f32, rng: &mut SimRng) -> f32 {
+    let mut total = 0.0;
+    for k in 0..class.sections.len() {
+        let before = hp.sections.get(k).copied().unwrap_or(0.0);
+        let cloth = material_key(&class.sections[k].material) == "Cloth";
+        let [lo, hi] = if cloth { mode.cloth } else { mode.hull };
+        damage_section(class, hp, k, lo * scale, hi * scale, invuln, rng);
+        total += (before - hp.sections[k]).max(0.0);
+    }
+    total
+}
+
+fn travel_fade(dist: f32, range: f32, fade: f32) -> f32 {
+    if fade <= 0.0 || range <= 0.0 {
+        return 1.0;
+    }
+    let start = range * (1.0 - fade);
+    if dist <= start { 1.0 } else { (1.0 - (dist - start) / (range * fade)).clamp(0.0, 1.0) }
+}
+
+fn glow_material(color: Vec3, gain: f32, alpha: f32) -> StandardMaterial {
+    let rgb = color * gain;
+    StandardMaterial {
+        base_color: Color::LinearRgba(LinearRgba::new(rgb.x, rgb.y, rgb.z, alpha)),
+        emissive: LinearRgba::rgb(rgb.x, rgb.y, rgb.z),
+        unlit: true,
+        alpha_mode: AlphaMode::Add,
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    }
+}
+
+fn tint(mat: &mut StandardMaterial, color: Vec3, gain: f32, alpha: f32, fade: f32) {
+    let rgb = color * gain * fade;
+    let a = (alpha * fade).clamp(0.0, 1.0);
+    mat.base_color = Color::LinearRgba(LinearRgba::new(rgb.x, rgb.y, rgb.z, a));
+    mat.emissive = LinearRgba::rgb(rgb.x, rgb.y, rgb.z);
+}
+
+/// Scales a just-spawned impact effect (`Fx::size_scale`).
+#[derive(Component)]
+struct FxSize(f32);
+
+fn scale_spawned_fx(mut q: Query<(&FxSize, &mut Fx), Added<FxSize>>) {
+    for (scale, mut fx) in &mut q {
+        fx.size_scale = scale.0;
+    }
 }
 
 fn tick_stun(time: Res<Time>, mut commands: Commands, mut stuns: Query<(Entity, &mut Stun)>) {
@@ -484,20 +587,17 @@ fn dress_waves(
             continue;
         }
         let mode = fog.mode(wave.high);
-        let mat = mats.add(StandardMaterial {
-            base_color: Color::srgba(mode.color.x, mode.color.y, mode.color.z, mode.alpha),
-            unlit: true,
-            alpha_mode: AlphaMode::Blend,
-            cull_mode: None,
-            double_sided: true,
-            ..default()
-        });
         let mesh = meshes.ring.clone();
+        let pulse_mat = mats.add(glow_material(mode.color, mode.emissive * 1.4, mode.alpha));
         commands
             .entity(e)
             .with_children(|c| {
+                if mode.muzzle_pulse > 0.0 {
+                    c.spawn((Pulse, Mesh3d(mesh.clone()), MeshMaterial3d(pulse_mat), Transform::from_scale(Vec3::ZERO), Visibility::Hidden));
+                }
                 for i in 0..mode.rings {
-                    c.spawn((Ring { delay: i as f32 * mode.ring_gap }, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::from_scale(Vec3::ZERO), Visibility::Hidden));
+                    let mat = mats.add(glow_material(mode.color, mode.emissive, mode.alpha));
+                    c.spawn((Ring { delay: i as f32 * mode.ring_gap }, Mesh3d(mesh.clone()), MeshMaterial3d(mat), Transform::from_scale(Vec3::ZERO), Visibility::Hidden));
                 }
             })
             .insert(Dressed);
@@ -507,39 +607,63 @@ fn dress_waves(
 #[derive(Component)]
 struct Dressed;
 
+#[derive(Component)]
+struct Pulse;
+
 fn tick_waves(
     mut commands: Commands,
     time: Res<Time>,
     fog: Res<Foghorn>,
     lib: Res<Library>,
     difficulty: DamageScale,
+    fxl: Res<FxLib>,
     mut rng: ResMut<SimRng>,
     mut hits: MessageWriter<Hit>,
     mut sfx: MessageWriter<Sfx>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
     mut waves: Query<(Entity, &mut Wave, Option<&Children>)>,
-    mut rings: Query<(&Ring, &mut Transform, &mut Visibility), Without<Ship>>,
-    mut ships: Query<(Entity, &Transform, &Ship, &mut Health, &mut Drift, Option<&crate::campaign::MissionShip>, Option<&Stun>), (Without<Wave>, Without<Ring>)>,
+    mut rings: Query<(&Ring, &mut Transform, &mut Visibility, &MeshMaterial3d<StandardMaterial>), (Without<Ship>, Without<Pulse>)>,
+    mut pulses: Query<(&Pulse, &mut Transform, &mut Visibility, &MeshMaterial3d<StandardMaterial>), (Without<Ship>, Without<Ring>)>,
+    mut ships: Query<(Entity, &Transform, &Ship, &mut Health, &mut Drift, Option<&crate::campaign::MissionShip>, Option<&Stun>), (Without<Wave>, Without<Ring>, Without<Pulse>)>,
     mut nets: Query<&mut crate::combat::Netted>,
 ) {
     let dt = time.delta_secs();
+    let rot = |dir: Vec3| Quat::from_rotation_arc(Vec3::Y, dir);
     for (e, mut wave, children) in &mut waves {
         let mode = fog.mode(wave.high).clone();
         wave.age += dt;
         let reach = mode.speed * wave.age;
         if let Some(children) = children {
             for child in children.iter() {
-                let Ok((ring, mut tf, mut vis)) = rings.get_mut(child) else { continue };
+                if let Ok((_, mut tf, mut vis, handle)) = pulses.get_mut(child) {
+                    const PULSE: f32 = 0.35;
+                    if wave.age > PULSE || mode.muzzle_pulse <= 0.0 {
+                        *vis = Visibility::Hidden;
+                    } else {
+                        let t = (wave.age / PULSE).clamp(0.0, 1.0);
+                        let size = mode.muzzle_pulse * (0.35 + 0.65 * t);
+                        *tf = Transform { translation: Vec3::ZERO, rotation: rot(wave.dir), scale: Vec3::new(size, (mode.ring_size / RING_MINOR).max(0.5), size) };
+                        *vis = Visibility::Inherited;
+                        if let Some(mut mat) = mats.get_mut(handle) {
+                            tint(&mut mat, mode.color, mode.emissive * 1.4, mode.alpha, 1.0 - t);
+                        }
+                    }
+                    continue;
+                }
+                let Ok((ring, mut tf, mut vis, handle)) = rings.get_mut(child) else { continue };
                 let t = wave.age - ring.delay;
                 if t <= 0.0 || t * mode.speed > mode.range {
                     *vis = Visibility::Hidden;
                     continue;
                 }
                 let dist = mode.speed * t;
-                let radius = (dist * ops::tan(mode.cone_rad())).max(0.4);
-                let pos = wave.origin + wave.dir * dist;
-                let rot = Quat::from_rotation_arc(Vec3::Y, wave.dir);
-                *tf = Transform { translation: pos, rotation: rot, scale: Vec3::new(radius, mode.ring_size, radius) };
+                let radius = (dist * ops::tan(mode.cone_rad())).max(1.0);
+                // Local offset: the wave entity is already at `origin`. Using a world position here hid the rings.
+                *tf = Transform { translation: wave.dir * dist, rotation: rot(wave.dir), scale: Vec3::new(radius, (mode.ring_size / RING_MINOR).max(0.5), radius) };
                 *vis = Visibility::Inherited;
+                if let Some(mut mat) = mats.get_mut(handle) {
+                    tint(&mut mat, mode.color, mode.emissive, mode.alpha, travel_fade(dist, mode.range, mode.fade));
+                }
             }
         }
         if reach > 0.0 {
@@ -553,16 +677,22 @@ fn tick_waves(
                     continue;
                 }
                 let at = stf.translation;
-                if !in_front(at - wave.origin, wave.dir, reach, fog.thickness, mode.cone_rad()) {
+                let radius = class.sphere.1.max(class.radius);
+                if !wave_hits(wave.origin, wave.dir, reach, fog.thickness, mode.cone_rad(), at, radius) {
                     continue;
                 }
                 let scale = difficulty.of(Some((wave.shooter, wave.side)), Some((se, ship.side)), false);
                 let invuln = ms.map_or(0.0, |m| m.invuln);
-                for k in 0..class.sections.len() {
-                    let cloth = material_key(&class.sections[k].material) == "Cloth";
-                    let [lo, hi] = if cloth { mode.cloth } else { mode.hull };
-                    damage_section(class, &mut hp, k, lo * scale, hi * scale, invuln, &mut rng);
-                }
+                let damage = apply_wave_damage(class, &mut hp, &mode, scale, invuln, &mut rng);
+                debug!(
+                    victim = ?se,
+                    class = %class.name,
+                    mode = if wave.high { "high" } else { "low" },
+                    damage,
+                    hull = ?mode.hull,
+                    cloth = ?mode.cloth,
+                    "foghorn hit"
+                );
                 if mode.knock > 0.0 {
                     drift.0 += wave.dir * mode.knock;
                 }
@@ -582,6 +712,10 @@ fn tick_waves(
                 landed.push(se);
                 hits.write(Hit { shooter: wave.shooter, victim: se });
                 sfx.write(Sfx { name: fog.hit_sound.0.clone(), at: Some(at), vol: fog.hit_sound.1, max: fog.hit_sound.2 });
+                let world = Transform::from_translation(at);
+                if let Some(fx_e) = fx::spawn(&mut commands, &fxl, &fog.impact_fx, None, world, world, true) {
+                    commands.entity(fx_e).insert(FxSize(fog.impact_scale));
+                }
             }
             wave.hit.extend(landed);
         }
@@ -596,13 +730,17 @@ pub fn plugin(app: &mut App) {
     if let Some(fog) = Foghorn::load(crate::assets_dir()) {
         app.insert_resource(fog);
         app.add_systems(Startup, setup_meshes);
-        app.add_systems(FixedUpdate, (ensure_mode, ai_mode, tick_stun, dress_waves, tick_waves).chain().in_set(crate::battle::Step::AlwaysOn).in_set(crate::battle::BattleActive));
+        app.add_systems(
+            FixedUpdate,
+            (ensure_mode, ai_mode, tick_stun, dress_waves, tick_waves, scale_spawned_fx).chain().in_set(crate::battle::Step::AlwaysOn).in_set(crate::battle::BattleActive),
+        );
         app.add_systems(Update, toggle.in_set(crate::battle::BattleActive));
     }
 }
 
 fn setup_meshes(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
-    commands.insert_resource(HornMeshes { ring: meshes.add(Torus::new(0.85, 1.0)) });
+    // Major 1, minor RING_MINOR: scale XZ by the cone radius and Y by ring_size / RING_MINOR so the tube stays a ring, not a ball.
+    commands.insert_resource(HornMeshes { ring: meshes.add(Torus::new(1.0, RING_MINOR)) });
 }
 
 #[cfg(test)]
@@ -666,5 +804,57 @@ mod tests {
         initialize_system(&mut world, dress_waves);
         initialize_system(&mut world, tick_waves);
         initialize_system(&mut world, setup_meshes);
+        initialize_system(&mut world, scale_spawned_fx);
+    }
+
+    fn mid_range_target() -> (crate::data::Class, Health) {
+        use crate::data::Section;
+        let hull = || Section { material: "Hull Wood".into(), hp: 200.0, vital: true, ..default() };
+        let sail = || Section { material: "Sail Cloth".into(), hp: 100.0, vital: false, ..default() };
+        let class = crate::data::Class {
+            name: "Ship_Test".into(),
+            sections: vec![hull(), hull(), sail()],
+            sphere: (Vec3::ZERO, 10.0),
+            radius: 10.0,
+            ..crate::fixed_tests::synthetic_class()
+        };
+        let hp = Health { sections: vec![200.0, 200.0, 100.0], core: 200.0, destroyed: false };
+        (class, hp)
+    }
+
+    #[test]
+    fn mid_range_target_in_the_cone_takes_damage_in_both_modes() {
+        let fog = Foghorn::parse(&serde_json::json!({}));
+        let origin = Vec3::ZERO;
+        let dir = Vec3::NEG_Z;
+        for high in [false, true] {
+            let mode = fog.mode(high);
+            let mid = mode.range * 0.5;
+            let target = origin + dir * mid + Vec3::Y * 8.0; // a raised hull origin must still be hit
+            assert!(wave_hits(origin, dir, mid, fog.thickness, mode.cone_rad(), target, 10.0), "{} mid-range point is inside the cone", if high { "high" } else { "low" });
+            let (class, mut hp) = mid_range_target();
+            let mut rng = SimRng::new(1);
+            let damage = apply_wave_damage(&class, &mut hp, mode, 1.0, 0.0, &mut rng);
+            assert!(damage > 0.0, "{} wave deals damage", if high { "high" } else { "low" });
+            assert!(hp.sections[0] < 200.0 && hp.sections[1] < 200.0, "hull sections take a roll");
+            assert!(hp.sections[2] < 100.0, "sail section takes a roll");
+            if high {
+                assert!(200.0 - hp.sections[0] >= mode.hull[0] - 0.5, "high hull is the lighter roll");
+                assert!(100.0 - hp.sections[2] >= mode.cloth[0] - 0.5, "high frequency hurts cloth");
+            } else {
+                assert!(200.0 - hp.sections[0] >= mode.hull[0] - 0.5, "low frequency hurts hull");
+            }
+        }
+    }
+
+    #[test]
+    fn a_raised_muzzle_still_hits_on_the_horizontal_cone() {
+        let origin = Vec3::new(0.0, 6.0, 0.0);
+        let dir = Vec3::NEG_Z;
+        let target = Vec3::new(0.0, 0.0, -80.0);
+        let half = 18.0_f32.to_radians();
+        assert!(wave_hits(origin, dir, 80.0, 12.0, half, target, 13.0));
+        assert!(!wave_hits(origin, dir, 40.0, 12.0, half, target, 13.0), "the front has not reached it");
+        assert!(!wave_hits(origin, dir, 80.0, 12.0, half, Vec3::new(80.0, 0.0, -80.0), 5.0), "outside the cone");
     }
 }

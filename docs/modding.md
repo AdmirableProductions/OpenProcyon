@@ -883,13 +883,14 @@ on the held point (open while reaching, shut once it bites) and tracks it, a cut
 A mod that ships `data/foghorn.json` (the bundled `foghorn` mod, unticked by default) adds a bow-mounted sonic Foghorn
 (`game/src/foghorn.rs`; nothing runs without the file). The gun uses the Nova cannon's `Non-Selectable Special Mount` type and
 turret model. That mount cannot be swapped in outfitting, so the file lists the ships that carry it rather than offering it as a
-buyable option. A shot is a cone of expanding rings (the beam gun's torus mesh), not a shell. Low frequency knocks ships back and
-slows them (the energy-net factor); High frequency damages sails and stuns gunners so they reload more slowly. The player switches
+buyable option. A shot is a cone of expanding additive rings, not a shell. Low frequency (amber) knocks ships back and
+slows them (the energy-net factor); High frequency (cyan) damages sails and stuns gunners so they reload more slowly. The player switches
 mode with the Horn plate or the Foghorn Frequency key (H). Computer ships pick High when the target is farther than `ai_high_beyond`.
+Ring size, glow (`emissive`), end fade, muzzle pulse and the impact effect (`impact_fx`, `impact_scale`) are set in the file.
 All numbers are provisional.
 
-The file is `{"reload", "points", "arc_deg", "thickness", "ai_high_beyond", "sound", "hit_sound", "visual", "low", "high",
-"ships": {"<ship class or model scene>": {"pos": [x, y, z], "bank", "layer", "arc_deg"}}}`. Points are in the ship-model frame
+The file is `{"reload", "points", "arc_deg", "thickness", "ai_high_beyond", "sound", "hit_sound", "impact_fx", "impact_scale", "visual", "low", "high",
+"ships": {"<ship class or model scene>": {"pos": [x, y, z], "bank", "layer", "arc_deg"}}}`. Each of `low` and `high` also has `emissive`, `fade` and `muzzle_pulse`. Points are in the ship-model frame
 (x starboard, y bow, z up). A ship with no `pos` uses its bow tow point; `bank` is a free weapon-bar slot (0..79), defaulting to
 a centreline bow slot; `layer` is the section the mount dies with.
 

@@ -7,7 +7,7 @@ A **Foghorn** is a bow-mounted sonic weapon on the same slot type as the Nova ca
 mount cannot be swapped in outfitting, so the mod does not edit the retail hulls. It adds six ships that `extends` those hulls
 (same model, hit mesh, guns and cost) and fits the horn only on the copies. Each copy is listed on the fleet screen as
 "Navy Frigate (Foghorn)" and the like, in that fleet type's Available Ships list, and a computer fleet can buy one. The turret
-is a procedural brass horn (bell forward), not the Nova mortar model. A shot is four staggered ring outlines that travel as one
+is a procedural signal-red diaphone (a riser, a quarter-turn elbow and a long tapering barrel, bell forward), not the Nova mortar model. It sits on the forecastle, aft of the bowsprit root. A shot is four staggered ring outlines that travel as one
 packet: the radius swells and shrinks over the flight (widest near the middle), amber for Low and cyan for High, with a short
 muzzle pulse at the bell mouth, a small scale kick on the horn, the retail gravity-charge fire sound, and a scaled etherium-shock
 impact.
@@ -15,8 +15,8 @@ impact.
 - **Ships:** Navy Man-O-War (Foghorn), Navy Frigate (Foghorn), Pirate Galleon (Foghorn), Pirate Barque (Foghorn), Procyon
   Man-O-War (Foghorn), Procyon Frigate (Foghorn). The retail hulls of those names are unchanged, including any StarHammer or
   IceFist Nova they already carry.
-- **Low frequency** (default, amber): a wide mid-range packet (range 200, peak radius 48). Heavier hull damage, a visible
-  knockback along the shot, and a temporary slow (the energy-net speed factor).
+- **Low frequency** (default, amber): a wide mid-range packet (range 200, peak radius 48). Heavier hull damage, a hard
+  shove (knock 70: a drift of 70 units/s, about 35 units of coast, past a frigate's length) and a temporary slow.
 - **High frequency** (cyan): a tighter, longer packet (range 280, peak radius 18). Lighter hull damage, much stronger sail
   (cloth) damage, and a gunner stun that makes every gun on the target reload more slowly.
 - Switch with the **Horn** plate beside the command bar, or press **H** (rebindable as "Foghorn Frequency (mods)" in Controls;
@@ -26,7 +26,10 @@ impact.
   plane) overlaps that hull. Click the Foghorn bank, click an enemy, or use panic fire, as with any other direct-fire gun.
 
 All numbers are provisional and live in `data/foghorn.json`. `low.peak_radius` and `high.peak_radius` are the widest the rings
-get. `visual.horn` is the lathe (`length`, `bell_radius`, `throat_radius`, `mount_radius`, `mount_length`) and `flare` (the
-scale kick). `visual.muzzles` is the bell mouth in ship axes; leave it out and it sits `length` forward of the mount. A variant's
+get. `visual.horn` is the diaphone: `riser_height`, `riser_radius`, `elbow_radius`, `barrel_length`, `barrel_radius`,
+`bell_radius`, `flange_count`, `colour` (`#B3261E`) and `flare` (the scale kick). `visual.muzzles` is the bell mouth in ship
+axes; leave it out and it sits at the mouth (`elbow_radius + barrel_length` forward, `riser_height + elbow_radius` up).
+`ships.<id>.pos` is the deck flange in ship axes (x starboard, y forward, z up). The six positions are a first placement on
+the forecastle (aft of the old stem mount, and higher); check them in game against the bowsprit and the foremast. A variant's
 fleet cost is the parent's (`points` is inherited); set `points` on that ship's `ship.json` to charge more. See docs/modding.md
 ("Foghorn sonic weapon").

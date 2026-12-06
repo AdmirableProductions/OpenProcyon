@@ -25,17 +25,20 @@
     "muzzles": [
       [
         0.0,
-        2.8,
-        0.0
+        6.15,
+        1.7
       ]
     ],
     "horn": {
-      "length": 2.8,
-      "bell_radius": 0.62,
-      "throat_radius": 0.16,
-      "mount_radius": 0.36,
-      "mount_length": 0.34,
-      "flare": 0.12
+      "riser_height": 0.95,
+      "riser_radius": 0.34,
+      "elbow_radius": 0.75,
+      "barrel_length": 5.4,
+      "barrel_radius": 0.4,
+      "bell_radius": 0.8,
+      "flange_count": 3,
+      "colour": "#B3261E",
+      "flare": 0.1
     }
   },
   "low": {
@@ -62,7 +65,7 @@
       20.0,
       30.0
     ],
-    "knock": 28.0,
+    "knock": 70.0,
     "slow_time": 7.0,
     "slow": 0.5,
     "stun_time": 0.0,
@@ -102,8 +105,8 @@
     "Ship_Navy_ManOWar_Foghorn": {
       "pos": [
         0.0,
-        13.2,
-        2.2
+        11.0,
+        4.4
       ],
       "bank": 73,
       "layer": "NavyManowarShip_Layer3"
@@ -111,8 +114,8 @@
     "Ship_Navy_Frigate_Foghorn": {
       "pos": [
         0.0,
-        8.4,
-        2.0
+        6.6,
+        3.4
       ],
       "bank": 73,
       "layer": "NavyFrigateShip_Layer6"
@@ -120,8 +123,8 @@
     "Ship_Pirate_Galleon_Foghorn": {
       "pos": [
         0.0,
-        11.0,
-        2.0
+        8.8,
+        4.2
       ],
       "bank": 73,
       "layer": "PirateGalleonShip_Layer4"
@@ -129,8 +132,8 @@
     "Ship_Pirate_Barque_Foghorn": {
       "pos": [
         0.0,
-        8.8,
-        2.2
+        7.0,
+        3.6
       ],
       "bank": 72,
       "layer": "PirateBarqueShip_Layer4"
@@ -138,8 +141,8 @@
     "Ship_Procyon_ManOWar_Foghorn": {
       "pos": [
         0.0,
-        11.2,
-        2.0
+        9.0,
+        4.2
       ],
       "bank": 73,
       "layer": "ProcyonManowarShip_Layer3"
@@ -147,8 +150,8 @@
     "Ship_Procyon_Frigate_Foghorn": {
       "pos": [
         0.0,
-        8.7,
-        1.8
+        6.9,
+        3.2
       ],
       "bank": 72,
       "layer": "ProcyonFrigateShip_Layer2"

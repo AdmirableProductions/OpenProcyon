@@ -2,7 +2,7 @@
 //!
 //! The gun uses the Nova cannon's `Non-Selectable Special Mount` slot type. It is fitted only on the ship classes named in the
 //! file (the bundled mod lists `extends` copies, so the retail hulls stay unchanged), not offered as an outfitting swap. The
-//! turret is a procedural brass horn, not a retail mesh. A shot is a projectile packet of staggered rings whose radius swells
+//! turret is a procedural signal-red diaphone, not a retail mesh. A shot is a projectile packet of staggered rings whose radius swells
 //! and shrinks over the flight, not a shell and not an ever-widening cone: Low frequency knocks and slows, High frequency hurts
 //! sails and stuns gunners. Numbers are the mod's; every value is provisional.
 use std::collections::HashMap;
@@ -122,7 +122,7 @@ fn default_low() -> Mode {
         muzzle_pulse: 8.0,
         hull: [40.0, 60.0],
         cloth: [20.0, 30.0],
-        knock: 28.0,
+        knock: 70.0,
         slow_time: 7.0,
         slow: 0.5,
         stun_time: 0.0,
@@ -154,36 +154,105 @@ fn default_high() -> Mode {
     }
 }
 
-/// Procedural horn: a lathe of a flared bell, a throat and a small mount. Sizes are world units; the bell opens along local -Z
-/// (forward, the same axis a retail barrel fires along).
+/// Not retail: a lighthouse diaphone in the gun's local frame. The deck flange sits on the origin, the riser goes up (+Y)
+/// and the bell opens forward (−Z, the same axis a retail barrel fires along). Lengths are world units.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HornShape {
-    pub length: f32,
+    /// Straight vertical pipe, from the deck flange up to the elbow.
+    pub riser_height: f32,
+    pub riser_radius: f32,
+    /// Centreline radius of the quarter-turn from the riser into the barrel.
+    pub elbow_radius: f32,
+    pub barrel_length: f32,
+    /// Radius of the barrel's narrow end (the bell is about twice as wide).
+    pub barrel_radius: f32,
     pub bell_radius: f32,
-    pub throat_radius: f32,
-    pub mount_radius: f32,
-    pub mount_length: f32,
-    /// Extra scale at the top of the firing pulse (0.12 grows the horn by 12%).
+    /// Raised bands along the barrel. The base, the elbow joints and the bell lip are always there.
+    pub flange_count: u32,
+    /// Paint, sRGB 0..1. Default is signal red `#B3261E`.
+    pub colour: Vec3,
+    /// Extra scale at the top of the firing pulse (0.10 grows the horn by 10%).
     pub flare: f32,
 }
 
 impl Default for HornShape {
     fn default() -> Self {
-        HornShape { length: 2.8, bell_radius: 0.62, throat_radius: 0.16, mount_radius: 0.36, mount_length: 0.34, flare: 0.12 }
+        HornShape {
+            riser_height: 0.95,
+            riser_radius: 0.34,
+            elbow_radius: 0.75,
+            barrel_length: 5.4,
+            barrel_radius: 0.40,
+            bell_radius: 0.80,
+            flange_count: 3,
+            colour: signal_red(),
+            flare: 0.10,
+        }
     }
+}
+
+/// `#B3261E` in sRGB.
+fn signal_red() -> Vec3 {
+    Vec3::new(0xB3 as f32 / 255.0, 0x26 as f32 / 255.0, 0x1E as f32 / 255.0)
+}
+
+fn colour_of(v: &Value, default: Vec3) -> Vec3 {
+    if let Some(s) = v.as_str().and_then(hex_colour) {
+        return s;
+    }
+    color(v, default)
+}
+
+fn hex_colour(s: &str) -> Option<Vec3> {
+    let s = s.trim().trim_start_matches('#');
+    if s.len() != 6 {
+        return None;
+    }
+    let n = u32::from_str_radix(s, 16).ok()?;
+    Some(Vec3::new(((n >> 16) & 255) as f32 / 255.0, ((n >> 8) & 255) as f32 / 255.0, (n & 255) as f32 / 255.0))
 }
 
 impl HornShape {
     fn parse(v: &Value) -> HornShape {
         let d = HornShape::default();
+        // `length` is the old single-axis horn: it still sets the barrel when `barrel_length` is absent.
+        let barrel_length = if v.get("barrel_length").is_some() { num(&v["barrel_length"], d.barrel_length) } else { num(&v["length"], d.barrel_length) };
+        let barrel_radius = num(&v["barrel_radius"], d.barrel_radius).clamp(0.05, 2.0);
+        let mut bell = num(&v["bell_radius"], d.bell_radius).clamp(0.08, 4.0);
+        if bell < barrel_radius * 1.6 {
+            bell = barrel_radius * 2.0;
+        }
         HornShape {
-            length: num(&v["length"], d.length).clamp(0.4, 12.0),
-            bell_radius: num(&v["bell_radius"], d.bell_radius).clamp(0.05, 4.0),
-            throat_radius: num(&v["throat_radius"], d.throat_radius).clamp(0.02, 2.0),
-            mount_radius: num(&v["mount_radius"], d.mount_radius).clamp(0.05, 3.0),
-            mount_length: num(&v["mount_length"], d.mount_length).clamp(0.05, 4.0),
+            riser_height: num(&v["riser_height"], d.riser_height).clamp(0.2, 4.0),
+            riser_radius: num(&v["riser_radius"], d.riser_radius).clamp(0.05, 1.5),
+            elbow_radius: num(&v["elbow_radius"], d.elbow_radius).clamp(0.15, 3.0),
+            barrel_length: barrel_length.clamp(0.8, 16.0),
+            barrel_radius,
+            bell_radius: bell,
+            flange_count: u32n(&v["flange_count"], d.flange_count).clamp(0, 6),
+            colour: v.get("colour").or_else(|| v.get("color")).map(|c| colour_of(c, d.colour)).unwrap_or(d.colour),
             flare: num(&v["flare"], d.flare).clamp(0.0, 0.5),
         }
+    }
+
+    /// Centreline radius of the bend. Kept wider than the pipe so the elbow does not cut itself.
+    pub fn elbow(&self) -> f32 {
+        self.elbow_radius.max(self.barrel_radius * 1.5)
+    }
+
+    /// Barrel centreline, above the deck.
+    pub fn barrel_height(&self) -> f32 {
+        self.riser_height + self.elbow()
+    }
+
+    /// Bell mouth, forward of the deck flange (game +Y, local −Z).
+    pub fn mouth_forward(&self) -> f32 {
+        self.elbow() + self.barrel_length
+    }
+
+    /// Bell mouth in the gun frame.
+    pub fn mouth_local(&self) -> Vec3 {
+        Vec3::new(0.0, self.barrel_height(), -self.mouth_forward())
     }
 }
 
@@ -222,7 +291,7 @@ impl Foghorn {
         let arc_deg = num(&v["arc_deg"], 50.0).clamp(5.0, 180.0);
         let visual = &v["visual"];
         let horn = HornShape::parse(&visual["horn"]);
-        let mouth = crate::data::conv(0.0, horn.length, 0.0);
+        let mouth = crate::data::conv(0.0, horn.mouth_forward(), horn.barrel_height());
         let muzzles = visual["muzzles"]
             .as_array()
             .into_iter()
@@ -409,7 +478,7 @@ struct Wave {
 pub(crate) struct HornMeshes {
     ring: Handle<Mesh>,
     horn: Handle<Mesh>,
-    brass: Handle<StandardMaterial>,
+    paint: Handle<StandardMaterial>,
 }
 
 /// Scale kick on the ship that just fired. The horn child reads it.
@@ -763,9 +832,7 @@ fn tick_waves(
                     cloth = ?mode.cloth,
                     "foghorn hit"
                 );
-                if mode.knock > 0.0 {
-                    drift.0 += wave.dir * mode.knock;
-                }
+                apply_knock(&mut drift.0, wave.dir, mode.knock);
                 if mode.slow_time > 0.0 && mode.slow > 0.0 {
                     let (duration, dissipated) = (mode.slow_time, mode.slow);
                     if let Ok(mut n) = nets.get_mut(se) {
@@ -796,103 +863,180 @@ fn tick_waves(
     }
 }
 
-/// (radial, axial) normal of a lathe profile. A cylinder heading toward -Z points outward.
-fn profile_normal(dz: f32, dr: f32) -> Vec2 {
-    Vec2::new(-dz, dr).normalize_or(Vec2::X)
+/// Not retail: knock is a drift velocity (world units per second) added whole along the shot. The sail pass damps drift at
+/// 2/s, so the hull coasts about `knock / 2` units. Mass is not in it: a frigate and a man-o-war take the same shove.
+pub fn apply_knock(drift: &mut Vec3, dir: Vec3, knock: f32) {
+    if knock <= 0.0 {
+        return;
+    }
+    let dir = dir.with_y(0.0).normalize_or(Vec3::NEG_Z);
+    *drift += dir * knock;
 }
 
-/// Stations of the horn in the barrel frame: (z, radius). z = 0 is the mount, z = -length is the bell mouth (forward).
-/// The strip goes out along the outside and back along the bore so the bell is hollow.
-fn horn_stations(h: &HornShape) -> Vec<(f32, f32)> {
-    let l = h.length.max(0.2);
-    let mouth = -l;
-    let mount = h.mount_length.clamp(0.05, l * 0.45);
-    let bell = h.bell_radius.max(h.throat_radius + 0.02).max(0.05);
-    let throat = h.throat_radius.clamp(0.02, bell - 0.01);
-    let foot = h.mount_radius.max(throat + 0.02);
-    let along = |s: f32| -s * l;
-    let inset = 0.76;
-    vec![
-        (0.045, foot * 0.9),
-        (0.0, foot),
-        (-mount * 0.62, foot),
-        (-mount, foot * 0.72),
-        (-mount - 0.05 * l, throat * 1.22),
-        (along(0.48), throat),
-        (along(0.66), throat * 1.28),
-        (along(0.82), bell * 0.55),
-        (along(0.93), bell * 0.84),
-        (mouth + 0.025, bell),
-        (mouth, bell * 1.045),
-        (mouth, bell * inset),
-        (along(0.93), bell * 0.84 * inset),
-        (along(0.82), bell * 0.55 * inset),
-        (along(0.66), throat * 1.28 * inset),
-        (along(0.48), throat * inset),
-        (along(0.48) + 0.05, throat * inset * 0.35),
-    ]
+/// One swept tube (a lathe along a polyline). A path in the YZ plane keeps a stable ring: starboard is +X.
+struct Tube {
+    pos: Vec<[f32; 3]>,
+    nor: Vec<[f32; 3]>,
+    uv: Vec<[f32; 2]>,
+    idx: Vec<u32>,
+}
+
+impl Tube {
+    fn new() -> Self {
+        Tube { pos: Vec::new(), nor: Vec::new(), uv: Vec::new(), idx: Vec::new() }
+    }
+
+    /// Sweep a circle of the given radius along `samples`. Returns the first vertex of the first ring.
+    fn sweep(&mut self, samples: &[(Vec3, f32)], around: usize) -> u32 {
+        let n = samples.len();
+        if n < 2 || around < 3 {
+            return self.pos.len() as u32;
+        }
+        let row = (around + 1) as u32;
+        let base = self.pos.len() as u32;
+        for i in 0..n {
+            let prev = if i == 0 { 0 } else { i - 1 };
+            let next = if i + 1 == n { i } else { i + 1 };
+            let span = samples[next].0 - samples[prev].0;
+            let t = span.normalize_or(Vec3::Y);
+            let bend = Vec3::X.cross(t).normalize_or(Vec3::Y);
+            let side = t.cross(bend).normalize_or(Vec3::X);
+            let ds = span.length().max(1e-4);
+            let dr = samples[next].1 - samples[prev].1;
+            let (center, r) = samples[i];
+            let v = i as f32 / (n - 1) as f32;
+            for j in 0..=around {
+                let a = j as f32 / around as f32 * std::f32::consts::TAU;
+                let (c, s) = (ops::cos(a), ops::sin(a));
+                let radial = side * c + bend * s;
+                self.pos.push((center + radial * r).to_array());
+                self.nor.push((radial * ds - t * dr).normalize_or(radial).to_array());
+                self.uv.push([j as f32 / around as f32, v]);
+            }
+        }
+        for i in 0..(n as u32 - 1) {
+            for j in 0..around as u32 {
+                let a = base + i * row + j;
+                self.idx.extend([a, a + row, a + 1, a + 1, a + row, a + row + 1]);
+            }
+        }
+        base
+    }
+
+    /// Close a ring with a disc. `flip` turns the cap normal over.
+    fn cap(&mut self, center: Vec3, normal: Vec3, ring: u32, around: usize, flip: bool) {
+        let c = self.pos.len() as u32;
+        self.pos.push(center.to_array());
+        self.nor.push(normal.normalize_or(Vec3::Y).to_array());
+        self.uv.push([0.5, 0.5]);
+        for j in 0..around as u32 {
+            let (a, b) = (ring + j, ring + j + 1);
+            if flip {
+                self.idx.extend([c, b, a]);
+            } else {
+                self.idx.extend([c, a, b]);
+            }
+        }
+    }
+
+    fn mesh(self) -> Mesh {
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.pos);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, self.nor);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uv);
+        mesh.insert_indices(Indices::U32(self.idx));
+        mesh
+    }
+}
+
+fn push(path: &mut Vec<(Vec3, f32)>, p: Vec3, r: f32) {
+    path.push((p, r.max(0.02)));
+}
+
+/// Outer skin: deck flange, riser, quarter-torus elbow, tapering barrel, bell lip, then a short inner bore.
+fn diaphone_path(h: &HornShape) -> Vec<(Vec3, f32)> {
+    let mut p = Vec::new();
+    let rr = h.riser_radius;
+    let br = h.barrel_radius;
+    let bell = h.bell_radius.max(br * 1.6);
+    let eh = h.elbow();
+    let rh = h.riser_height;
+    let bl = h.barrel_length;
+    let foot = (rr * 2.25).max(rr + 0.14);
+    push(&mut p, Vec3::ZERO, foot);
+    push(&mut p, Vec3::new(0.0, 0.07, 0.0), foot);
+    push(&mut p, Vec3::new(0.0, 0.12, 0.0), rr * 1.2);
+    push(&mut p, Vec3::new(0.0, 0.2, 0.0), rr);
+    push(&mut p, Vec3::new(0.0, rh * 0.62, 0.0), rr);
+    // Band where the riser enters the elbow.
+    push(&mut p, Vec3::new(0.0, rh - 0.07, 0.0), rr);
+    push(&mut p, Vec3::new(0.0, rh - 0.02, 0.0), rr * 1.34);
+    push(&mut p, Vec3::new(0.0, rh, 0.0), rr);
+    let steps = 8;
+    for i in 1..=steps {
+        let th = i as f32 / steps as f32 * std::f32::consts::FRAC_PI_2;
+        let c = Vec3::new(0.0, rh, -eh) + Vec3::new(0.0, eh * ops::sin(th), eh * ops::cos(th));
+        let rad = rr + (br - rr) * (i as f32 / steps as f32);
+        push(&mut p, c, rad);
+    }
+    let start = Vec3::new(0.0, rh + eh, -eh);
+    push(&mut p, start + Vec3::new(0.0, 0.0, -0.06), br * 1.32);
+    push(&mut p, start + Vec3::new(0.0, 0.0, -0.12), br);
+    let bands: Vec<f32> = (0..h.flange_count).map(|i| (i as f32 + 1.0) / (h.flange_count as f32 + 1.0)).collect();
+    let segs = 14;
+    for i in 1..segs {
+        let u = i as f32 / segs as f32;
+        let z = -eh - bl * u;
+        let mut rad = br + (bell - br) * ops::powf(u, 1.35);
+        if bands.iter().any(|b| (u - b).abs() < 0.5 / segs as f32) {
+            rad *= 1.24;
+        }
+        push(&mut p, Vec3::new(0.0, rh + eh, z), rad);
+    }
+    let mouth = Vec3::new(0.0, rh + eh, -eh - bl);
+    push(&mut p, mouth + Vec3::new(0.0, 0.0, 0.08), bell);
+    push(&mut p, mouth, bell * 1.05);
+    p
+}
+
+/// The open bore, swept on its own so the bell lip stays square to the barrel.
+fn bore_path(h: &HornShape) -> Vec<(Vec3, f32)> {
+    let bell = h.bell_radius.max(h.barrel_radius * 1.6);
+    let mouth = h.mouth_local();
+    let back = Vec3::new(0.0, 0.0, h.barrel_length * 0.2);
+    vec![(mouth, bell * 0.78), (mouth + back, bell * 0.5), (mouth + back + Vec3::new(0.0, 0.0, h.barrel_length * 0.06), h.barrel_radius * 0.72)]
+}
+
+/// A short saddle under the forward barrel, down to the deck.
+fn saddle_path(h: &HornShape) -> Vec<(Vec3, f32)> {
+    let u = 0.8;
+    let y = h.barrel_height();
+    let z = -(h.elbow() + h.barrel_length * u);
+    let rad = h.barrel_radius + (h.bell_radius - h.barrel_radius) * ops::powf(u, 1.35);
+    let thick = (h.barrel_radius * 0.42).max(0.08);
+    let top = Vec3::new(0.0, y - rad * 0.92, z);
+    let foot = Vec3::new(0.0, 0.06, z + 0.5);
+    vec![(top, thick * 0.65), (top.lerp(foot, 0.5), thick), (foot, thick * 1.45), (Vec3::new(0.0, 0.0, foot.z), thick * 2.05)]
 }
 
 fn horn_mesh(h: &HornShape) -> Mesh {
-    const AROUND: usize = 28;
-    let stations = horn_stations(h);
-    let rows = stations.len();
-    let row = (AROUND + 1) as u32;
-    let mut pos = Vec::with_capacity(rows * (AROUND + 1) + 2);
-    let mut nor = Vec::with_capacity(pos.capacity());
-    let mut uv = Vec::with_capacity(pos.capacity());
-    for i in 0..rows {
-        let prev = if i == 0 { 0 } else { i - 1 };
-        let next = if i + 1 == rows { i } else { i + 1 };
-        let (dz, dr) = (stations[next].0 - stations[prev].0, stations[next].1 - stations[prev].1);
-        let n = profile_normal(dz, dr);
-        let (z, r) = stations[i];
-        let v = i as f32 / (rows - 1) as f32;
-        for j in 0..=AROUND {
-            let a = j as f32 / AROUND as f32 * std::f32::consts::TAU;
-            let (c, s) = (ops::cos(a), ops::sin(a));
-            pos.push([r * c, r * s, z]);
-            nor.push(Vec3::new(n.x * c, n.x * s, n.y).normalize_or(Vec3::Y).to_array());
-            uv.push([j as f32 / AROUND as f32, v]);
-        }
-    }
-    let cap = pos.len() as u32;
-    pos.push([0.0, 0.0, stations[0].0]);
-    nor.push([0.0, 0.0, 1.0]);
-    uv.push([0.5, 0.0]);
-    let bore = pos.len() as u32;
-    pos.push([0.0, 0.0, stations[rows - 1].0]);
-    nor.push([0.0, 0.0, -1.0]);
-    uv.push([0.5, 1.0]);
-    let mut idx = Vec::with_capacity((rows - 1) * AROUND * 6 + AROUND * 6);
-    for i in 0..(rows as u32 - 1) {
-        for j in 0..AROUND as u32 {
-            let a = i * row + j;
-            idx.extend([a, a + row, a + 1, a + 1, a + row, a + row + 1]);
-        }
-    }
-    // Back of the mount faces aft (+Z). The bore wall faces the mouth (-Z).
-    let first = 0;
-    let last = (rows as u32 - 1) * row;
-    for j in 0..AROUND as u32 {
-        idx.extend([cap, first + j, first + j + 1]);
-        idx.extend([bore, last + j + 1, last + j]);
-    }
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-    mesh.insert_indices(Indices::U32(idx));
-    mesh
+    const AROUND: usize = 24;
+    let mut tube = Tube::new();
+    let path = diaphone_path(h);
+    let first = tube.sweep(&path, AROUND);
+    tube.cap(Vec3::ZERO, Vec3::NEG_Y, first, AROUND, true);
+    tube.sweep(&bore_path(h), AROUND);
+    tube.sweep(&saddle_path(h), AROUND);
+    tube.mesh()
 }
 
-fn brass_material() -> StandardMaterial {
+fn paint_material(colour: Vec3) -> StandardMaterial {
+    // Signal-red enamel: a little gloss, almost no metal.
     StandardMaterial {
-        base_color: Color::srgb(0.74, 0.51, 0.24),
-        metallic: 1.0,
-        perceptual_roughness: 0.36,
-        reflectance: 0.5,
-        emissive: LinearRgba::rgb(0.06, 0.03, 0.01),
+        base_color: Color::srgb(colour.x, colour.y, colour.z),
+        metallic: 0.05,
+        perceptual_roughness: 0.38,
+        reflectance: 0.48,
         double_sided: true,
         cull_mode: None,
         ..default()
@@ -908,7 +1052,7 @@ fn dress_horns(mut commands: Commands, meshes: Option<Res<HornMeshes>>, guns: Qu
                 continue;
             }
             commands.entity(barrel).insert(HornFitted).with_children(|c| {
-                c.spawn((HornMesh, Mesh3d(meshes.horn.clone()), MeshMaterial3d(meshes.brass.clone()), Transform::default()));
+                c.spawn((HornMesh, Mesh3d(meshes.horn.clone()), MeshMaterial3d(meshes.paint.clone()), Transform::default()));
             });
         }
     }
@@ -962,7 +1106,7 @@ pub fn plugin(app: &mut App) {
 fn setup_meshes(mut commands: Commands, fog: Res<Foghorn>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>) {
     // Flat annulus (hole is empty geometry). Torus::new is (inner, outer); the old (1.0, RING_MINOR) call was reversed and bloated into discs.
     let ring = Annulus::new(RING_INNER, 1.0).mesh().resolution(72).build();
-    commands.insert_resource(HornMeshes { ring: meshes.add(ring), horn: meshes.add(horn_mesh(&fog.horn)), brass: mats.add(brass_material()) });
+    commands.insert_resource(HornMeshes { ring: meshes.add(ring), horn: meshes.add(horn_mesh(&fog.horn)), paint: mats.add(paint_material(fog.horn.colour)) });
 }
 
 #[cfg(test)]
@@ -974,7 +1118,7 @@ mod tests {
         let fog = Foghorn::parse(&serde_json::json!({
             "reload": 10,
             "ai_high_beyond": 90,
-            "visual": {"horn": {"length": 3.0, "bell_radius": 0.8, "flare": 0.2}},
+            "visual": {"horn": {"barrel_length": 4.0, "bell_radius": 0.9, "barrel_radius": 0.4, "flare": 0.2, "colour": "#B3261E"}},
             "low": {"range": 100, "peak_radius": 40, "hull": [4, 5]},
             "high": {"range": 200, "peak_radius": 12, "stun_time": 3, "stun_reload": 2},
             "ships": {
@@ -987,8 +1131,9 @@ mod tests {
         assert_eq!((fog.low.range, fog.low.peak_radius, fog.low.hull), (100.0, 40.0, [4.0, 5.0]));
         assert_eq!((fog.high.range, fog.high.peak_radius, fog.high.stun_time, fog.high.stun_reload), (200.0, 12.0, 3.0, 2.0));
         assert!(fog.low.peak_radius > fog.high.peak_radius);
-        assert_eq!((fog.horn.length, fog.horn.bell_radius, fog.horn.flare), (3.0, 0.8, 0.2));
-        assert_eq!(fog.muzzles, vec![crate::data::conv(0.0, 3.0, 0.0)], "an omitted muzzle sits on the bell mouth");
+        assert_eq!((fog.horn.barrel_length, fog.horn.bell_radius, fog.horn.barrel_radius, fog.horn.flare), (4.0, 0.9, 0.4, 0.2));
+        assert!((fog.horn.colour - signal_red()).length() < 1e-3);
+        assert_eq!(fog.muzzles, vec![crate::data::conv(0.0, fog.horn.mouth_forward(), fog.horn.barrel_height())], "an omitted muzzle sits on the bell mouth");
         let a = &fog.ships["Ship_Navy_Frigate_Foghorn"];
         assert_eq!(a.pos, Some(crate::data::conv(0.0, 8.0, 2.0)));
         assert_eq!(a.bank, Some(73));
@@ -1123,37 +1268,53 @@ mod tests {
     }
 
     #[test]
-    fn the_horn_mesh_is_a_flared_bell_facing_forward() {
+    fn the_diaphone_rises_off_the_deck_and_opens_a_wide_bell_forward() {
         use bevy::mesh::VertexAttributeValues;
         let horn = HornShape::default();
+        assert!(horn.barrel_length >= 2.8 * 1.5, "about twice the old horn's length");
+        let bell_d = horn.bell_radius * 2.0;
+        let narrow_d = horn.barrel_radius * 2.0;
+        assert!((bell_d / narrow_d - 2.0).abs() < 0.15, "the bell is about twice the narrow barrel");
+        let ratio = horn.barrel_length / bell_d;
+        assert!((3.0..=4.0).contains(&ratio), "the barrel is 3–4 bell diameters long ({ratio})");
         let mesh = horn_mesh(&horn);
         let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("positions") };
         let Some(VertexAttributeValues::Float32x3(nor)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("normals") };
-        assert_eq!(pos.len(), nor.len());
-        assert!(pos.len() > 50);
-        let mut min_z = f32::MAX;
+        assert!(pos.len() > 80 && pos.len() == nor.len());
+        let mouth = horn.mouth_local();
+        let min_z = pos.iter().map(|p| p[2]).fold(f32::MAX, f32::min);
+        assert!((min_z - mouth.z).abs() < 0.08, "the bell is the forward end ({min_z} vs {})", mouth.z);
         let mut mouth_r = 0.0_f32;
-        let mut throat_r = 0.0_f32;
-        let mut foot_r = 0.0_f32;
+        let mut narrow_r = 0.0_f32;
+        let (mut riser, mut base, mut saddle) = (false, false, false);
+        let z_narrow = -(horn.elbow_radius + horn.barrel_length * 0.12);
         for p in pos {
-            let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
-            min_z = min_z.min(p[2]);
-            if (p[2] + horn.length).abs() < 0.05 {
-                mouth_r = mouth_r.max(r);
+            let dy = p[1] - horn.barrel_height();
+            let barrel_r = (p[0] * p[0] + dy * dy).sqrt();
+            if (p[2] - mouth.z).abs() < 0.1 {
+                mouth_r = mouth_r.max(barrel_r);
             }
-            if (p[2] + horn.length * 0.5).abs() < 0.2 {
-                throat_r = throat_r.max(r);
+            if (p[2] - z_narrow).abs() < 0.35 && (p[1] - horn.barrel_height()).abs() < horn.barrel_radius * 1.6 {
+                narrow_r = narrow_r.max(barrel_r);
             }
-            if p[2].abs() < 0.08 {
-                foot_r = foot_r.max(r);
+            if (0.35..horn.riser_height * 0.85).contains(&p[1]) {
+                let rr = (p[0] * p[0] + p[2] * p[2]).sqrt();
+                if (rr - horn.riser_radius).abs() < 0.08 {
+                    riser = true;
+                }
+            }
+            if p[1].abs() < 0.08 && (p[0] * p[0] + p[2] * p[2]).sqrt() > horn.riser_radius * 1.8 {
+                base = true;
+            }
+            if p[1].abs() < 0.12 && p[2] < -horn.elbow_radius - 1.0 {
+                saddle = true;
             }
         }
-        assert!((min_z + horn.length).abs() < 0.05, "the bell mouth is the forward end ({min_z})");
-        assert!(mouth_r > horn.bell_radius * 0.9, "the mouth is the bell ({mouth_r})");
-        assert!(throat_r > 0.0 && throat_r < mouth_r * 0.6, "the throat is narrower than the bell ({throat_r} vs {mouth_r})");
-        assert!(foot_r > throat_r, "the mount is wider than the throat ({foot_r})");
-        let widest = pos.iter().max_by(|a, b| (a[0] * a[0] + a[1] * a[1]).partial_cmp(&(b[0] * b[0] + b[1] * b[1])).unwrap()).unwrap();
-        assert!(widest[2] < -horn.length * 0.8, "the widest ring is the bell, not the mount");
+        assert!(mouth_r > horn.bell_radius * 0.95, "the mouth is the bell ({mouth_r})");
+        assert!(narrow_r > 0.0 && mouth_r > narrow_r * 1.7, "the bell is about twice the narrow end ({mouth_r} vs {narrow_r})");
+        assert!(riser, "a vertical riser leaves the deck");
+        assert!(base, "a round flange sits on the deck");
+        assert!(saddle, "a bracket reaches the deck under the barrel");
         for n in nor {
             let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
             assert!((len - 1.0).abs() < 1e-3, "unit normal {n:?}");
@@ -1161,5 +1322,41 @@ mod tests {
         let Some(Indices::U32(idx)) = mesh.indices() else { panic!("indices") };
         let n = pos.len() as u32;
         assert!(idx.len() >= 3 && idx.len() % 3 == 0 && idx.iter().all(|i| *i < n));
+    }
+
+    #[test]
+    fn low_knock_coasts_farther_than_a_frigate_and_the_mounts_are_on_the_deck() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods/foghorn/data/foghorn.json");
+        let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let fog = Foghorn::parse(&serde_json::from_str::<serde_json::Value>(&raw).unwrap());
+        assert!((fog.low.knock - 70.0).abs() < 0.5, "Low knock is about 70");
+        assert!((fog.high.knock - 8.0).abs() < 0.01);
+        // Drift damps at 2/s, so the coast is knock/2. A frigate's hull is 18 long (docs/re/effects.md). Mass is not applied.
+        let mut drift = Vec3::ZERO;
+        apply_knock(&mut drift, Vec3::NEG_Z, fog.low.knock);
+        assert!(drift.length() / 2.0 > 18.0, "a Low hit shoves a frigate farther than its own length");
+        let mut light = Vec3::ZERO;
+        apply_knock(&mut light, Vec3::NEG_Z, fog.high.knock);
+        assert!(light.length() < drift.length() * 0.2);
+        let heavy = Vec3::ZERO;
+        let mut same = heavy;
+        apply_knock(&mut same, Vec3::NEG_Z, fog.low.knock);
+        assert!((same.length() - drift.length()).abs() < 1e-4, "the shove is not divided by mass");
+        // Game axes: x starboard, y forward, z up. Each base is on the centreline, aft of the old stem mount, and higher.
+        let deck = [
+            ("Ship_Navy_ManOWar_Foghorn", 11.0, 4.4),
+            ("Ship_Navy_Frigate_Foghorn", 6.6, 3.4),
+            ("Ship_Pirate_Galleon_Foghorn", 8.8, 4.2),
+            ("Ship_Pirate_Barque_Foghorn", 7.0, 3.6),
+            ("Ship_Procyon_ManOWar_Foghorn", 9.0, 4.2),
+            ("Ship_Procyon_Frigate_Foghorn", 6.9, 3.2),
+        ];
+        for (name, y, z) in deck {
+            let p = fog.ships[name].pos.unwrap();
+            assert!(p.x.abs() < 1e-3, "{name} is on the centreline");
+            assert!(((-p.z) - y).abs() < 0.05 && (p.y - z).abs() < 0.05, "{name} sits at game ({y}, {z}), got bevy {p}");
+        }
+        let mouth = crate::data::conv(0.0, fog.horn.mouth_forward(), fog.horn.barrel_height());
+        assert!((fog.muzzles[0] - mouth).length() < 0.05, "the wave leaves the bell mouth");
     }
 }

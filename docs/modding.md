@@ -884,12 +884,14 @@ A mod that ships `data/foghorn.json` (the bundled `foghorn` mod, unticked by def
 (`game/src/foghorn.rs`; nothing runs without the file). The gun uses the Nova cannon's `Non-Selectable Special Mount` type. That
 mount cannot be swapped in outfitting, so the file lists the ship classes that carry it rather than offering it as a buyable
 option. The bundled mod does not edit the retail hulls: each carrier is a new ship that `extends` one (same model and geometry),
-with its own display name, so it shows on the fleet screen and a computer fleet can buy it. The turret is a procedural brass horn
-(a lathe: mount, throat, flared bell facing forward), not a retail mesh. A shot is a projectile packet of thin ring outlines
+with its own display name, so it shows on the fleet screen and a computer fleet can buy it. The turret is a procedural signal-red
+diaphone (a deck flange, a short riser, a quarter-torus elbow, a long cone widening to the bell, flange bands and a saddle under
+the barrel), not a retail mesh. The mount point in `ships` is the flange on the forecastle. A shot is a projectile packet of thin ring outlines
 (open centres), not a shell and not a cone that grows forever: four rings leave the bell staggered, and each ring's radius follows
 a swell that is 0 at the muzzle, peaks near mid-flight and closes again at max range (`sin` of π times the flight fraction).
 Low frequency (amber, larger `peak_radius`) knocks ships back and slows them (the energy-net factor); High frequency (cyan, tighter
-`peak_radius`) damages sails and stuns gunners so they reload more slowly. A hit is the horizontal disc of a live ring (its current
+`peak_radius`) damages sails and stuns gunners so they reload more slowly. `knock` is a drift velocity in units per second, not
+divided by mass; the sail pass damps that drift at 2/s, so the hull coasts about half of `knock`. A hit is the horizontal disc of a live ring (its current
 centre and radius, plus the target's hull radius), once per packet. The player switches mode with the Horn plate or the Foghorn
 Frequency key (H). Computer ships pick High when the target is farther than `ai_high_beyond`. Firing plays a short muzzle pulse at
 the bell mouth and scales the horn by `visual.horn.flare` for a moment. Ring glow (`emissive`), end fade, muzzle pulse and the
@@ -898,8 +900,8 @@ impact effect (`impact_fx`, `impact_scale`) are set in the file. All numbers are
 The file is `{"reload", "points", "arc_deg", "thickness", "ai_high_beyond", "sound", "hit_sound", "impact_fx", "impact_scale", "visual", "low", "high",
 "ships": {"<ship class or model scene>": {"pos": [x, y, z], "bank", "layer", "arc_deg"}}}`. Each of `low` and `high` has `peak_radius`
 (the widest the packet gets), `emissive`, `fade` and `muzzle_pulse`. `thickness` is accepted so an older file still loads; the hit
-no longer uses it as a slab. `visual.horn` is `{"length", "bell_radius", "throat_radius", "mount_radius", "mount_length", "flare"}`.
-`visual.muzzles` is the bell mouth in the ship frame; omitted, it is `length` forward of the mount. Points are in the ship-model frame
+no longer uses it as a slab. `visual.horn` is `{"riser_height", "riser_radius", "elbow_radius", "barrel_length", "barrel_radius", "bell_radius", "flange_count", "colour", "flare"}`
+(`colour` is `#RRGGBB` or an `[r, g, b]` triple; an old `length` still sets `barrel_length`). `visual.muzzles` is the bell mouth in the ship frame; omitted, it is `elbow_radius + barrel_length` forward and `riser_height + elbow_radius` up. Points are in the ship-model frame
 (x starboard, y bow, z up). A ship with no `pos` uses its bow tow point; `bank` is a free weapon-bar slot (0..79), defaulting to
 a centreline bow slot; `layer` is the section the mount dies with.
 

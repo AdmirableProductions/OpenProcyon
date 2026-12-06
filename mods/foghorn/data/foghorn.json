@@ -111,14 +111,13 @@
       "layer": "NavyManowarShip_Layer3"
     },
     "Ship_Navy_Frigate_Foghorn": {
-      "replaces_hardpoints": ["@forward_center"],
-      "else_hardpoints": ["Port_Medmount1", "Starboard_Medmount1"],
+      "replaces_hardpoints": ["Port_Medmount1", "Starboard_Medmount1"],
       "scale": 0.55,
       "layer": "NavyFrigateShip_Layer6"
     },
     "Ship_Pirate_Galleon_Foghorn": {
       "replaces_hardpoints": ["Port_Heavymount1", "Starboard_Heavymount1"],
-      "mount": {"pos": [0.0, 11.5, 3.94]},
+      "mount": {"pos": [0.0, 10.3, 5.35]},
       "scale": 0.62,
       "layer": "PirateGalleonShip_Layer4"
     },

@@ -129,7 +129,7 @@
       "layer": "ProcyonManowarShip_Layer3"
     },
     "Ship_Procyon_Frigate_Foghorn": {
-      "replaces_hardpoints": ["Port_Medmount1", "Starboard_Medmount1"],
+      "replaces_hardpoints": ["Port_Lightmount1", "Starboard_Lightmount1"],
       "scale": 0.55,
       "layer": "ProcyonFrigateShip_Layer2"
     }

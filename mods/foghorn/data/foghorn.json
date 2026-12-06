@@ -25,20 +25,20 @@
     "muzzles": [
       [
         0.0,
-        4.63,
-        1.0
+        3.315,
+        0.84
       ]
     ],
     "horn": {
-      "riser_height": 0.42,
-      "riser_radius": 0.32,
-      "elbow_radius": 0.58,
-      "barrel_length": 4.05,
-      "barrel_radius": 0.36,
-      "bell_radius": 0.72,
-      "flange_count": 3,
-      "housing_length": 3.087,
-      "housing_radius": 0.55,
+      "riser_height": 0.36,
+      "riser_radius": 0.28,
+      "elbow_radius": 0.48,
+      "barrel_length": 2.835,
+      "barrel_radius": 0.3,
+      "bell_radius": 0.6,
+      "flange_count": 2,
+      "tank_height": 1.15,
+      "tank_radius": 0.22,
       "colour": "#B08D57",
       "trim_colour": "#3A3A3A",
       "flare": 0.1
@@ -47,19 +47,20 @@
   "low": {
     "range": 200.0,
     "speed": 55.0,
-    "peak_radius": 48.0,
+    "peak_radius": 7.0,
+    "hit_radius": 14.0,
     "rings": 4,
-    "ring_gap": 0.22,
-    "ring_size": 1.6,
+    "ring_gap": 0.04,
+    "ring_size": 0.65,
     "color": [
       1.0,
       0.55,
       0.12
     ],
-    "alpha": 0.9,
-    "emissive": 0.45,
+    "alpha": 0.95,
+    "emissive": 0.75,
     "fade": 0.3,
-    "muzzle_pulse": 8.0,
+    "muzzle_pulse": 4.0,
     "hull": [
       40.0,
       60.0
@@ -77,19 +78,20 @@
   "high": {
     "range": 280.0,
     "speed": 90.0,
-    "peak_radius": 18.0,
+    "peak_radius": 3.5,
+    "hit_radius": 8.0,
     "rings": 4,
-    "ring_gap": 0.16,
-    "ring_size": 1.1,
+    "ring_gap": 0.022,
+    "ring_size": 0.42,
     "color": [
       0.15,
       0.85,
       1.0
     ],
-    "alpha": 0.9,
-    "emissive": 0.55,
+    "alpha": 0.95,
+    "emissive": 0.9,
     "fade": 0.3,
-    "muzzle_pulse": 8.0,
+    "muzzle_pulse": 2.5,
     "hull": [
       10.0,
       16.0
@@ -107,33 +109,27 @@
   "ships": {
     "Ship_Navy_ManOWar_Foghorn": {
       "replaces_hardpoints": ["@mortar"],
-      "scale": 0.75,
+      "scale": 0.82,
       "layer": "NavyManowarShip_Layer3"
     },
     "Ship_Navy_Frigate_Foghorn": {
       "replaces_hardpoints": ["Port_Medmount1", "Starboard_Medmount1"],
-      "scale": 0.55,
-      "layer": "NavyFrigateShip_Layer6"
-    },
-    "Ship_Pirate_Galleon_Foghorn": {
-      "replaces_hardpoints": ["Port_Heavymount1", "Starboard_Heavymount1"],
-      "mount": {"pos": [0.0, 10.3, 5.35]},
       "scale": 0.62,
-      "layer": "PirateGalleonShip_Layer4"
+      "layer": "NavyFrigateShip_Layer6"
     },
     "Ship_Pirate_Barque_Foghorn": {
       "replaces_hardpoints": ["Forward_Medmount"],
-      "scale": 0.58,
+      "scale": 0.64,
       "layer": "PirateBarqueShip_Layer4"
     },
     "Ship_Procyon_ManOWar_Foghorn": {
       "replaces_hardpoints": ["@mortar"],
-      "scale": 0.72,
+      "scale": 0.78,
       "layer": "ProcyonManowarShip_Layer3"
     },
     "Ship_Procyon_Frigate_Foghorn": {
       "replaces_hardpoints": ["Forward_Heavymount"],
-      "scale": 0.6,
+      "scale": 0.66,
       "layer": "ProcyonFrigateShip_Layer2"
     }
   }

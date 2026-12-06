@@ -2,7 +2,7 @@
 //!
 //! The gun uses the Nova cannon's `Non-Selectable Special Mount` slot type. It is fitted only on the ship classes named in the
 //! file (the bundled mod lists `extends` copies, so the retail hulls stay unchanged), not offered as an outfitting swap. The
-//! turret is a procedural brass horn on an iron turntable, not a retail mesh. A shot is a projectile packet of staggered rings whose radius swells
+//! turret is a procedural brass horn on an iron turntable, not a retail mesh. The drawn rings are a small packet; the hit disc is wider. A shot is a projectile packet of staggered rings whose radius swells
 //! and shrinks over the flight, not a shell and not an ever-widening cone: Low frequency knocks and slows, High frequency hurts
 //! sails and stuns gunners. Numbers are the mod's; every value is provisional.
 use std::collections::HashMap;
@@ -28,8 +28,7 @@ pub const GUN: &str = "Gun_Foghorn";
 pub const BULLET: &str = "Bullet_Foghorn";
 
 const BOW_BANKS: [usize; 9] = [73, 72, 74, 71, 70, 75, 76, 68, 67];
-/// Unit annulus: outer radius 1, inner `RING_INNER`. Scaled by the packet radius so the centre is empty.
-const RING_INNER: f32 = 0.97;
+/// Unit annulus scaled by the visual radius. The hole is `1 - tube/peak`, so `ring_size` is the band's width at mid-flight.
 const PULSE_SECS: f32 = 0.2;
 /// How long the horn's scale kick lasts after a shot.
 const FLARE_SECS: f32 = 0.22;
@@ -57,8 +56,10 @@ fn sound(v: &Value, default: (String, f32, f32)) -> (String, f32, f32) {
 pub struct Mode {
     pub range: f32,
     pub speed: f32,
-    /// Widest ring radius, reached near mid-flight. Low is the larger disc; High is tighter.
+    /// Widest drawn ring, reached near mid-flight. The hit disc is `hit_radius`, which can be wider.
     pub peak_radius: f32,
+    /// Widest gameplay disc. Missing from a file, it stays the mode default (not the drawn radius).
+    pub hit_radius: f32,
     pub rings: u32,
     pub ring_gap: f32,
     /// Tube thickness of each ring, in world units.
@@ -89,6 +90,7 @@ impl Mode {
             range: num(&v["range"], d.range).max(1.0),
             speed: num(&v["speed"], d.speed).max(1.0),
             peak_radius: num(&v["peak_radius"], d.peak_radius).max(0.5),
+            hit_radius: num(&v["hit_radius"], d.hit_radius).max(0.5),
             rings: u32n(&v["rings"], d.rings).clamp(1, 12),
             ring_gap: num(&v["ring_gap"], d.ring_gap).max(0.02),
             ring_size: num(&v["ring_size"], d.ring_size).max(0.02),
@@ -113,15 +115,16 @@ fn default_low() -> Mode {
     Mode {
         range: 200.0,
         speed: 55.0,
-        peak_radius: 48.0,
+        peak_radius: 7.0,
+        hit_radius: 14.0,
         rings: 4,
-        ring_gap: 0.22,
-        ring_size: 1.6,
+        ring_gap: 0.04,
+        ring_size: 0.65,
         color: Vec3::new(1.0, 0.55, 0.12),
-        alpha: 1.0,
-        emissive: 0.45,
+        alpha: 0.95,
+        emissive: 0.75,
         fade: 0.3,
-        muzzle_pulse: 8.0,
+        muzzle_pulse: 4.0,
         hull: [40.0, 60.0],
         cloth: [20.0, 30.0],
         knock: 70.0,
@@ -136,15 +139,16 @@ fn default_high() -> Mode {
     Mode {
         range: 280.0,
         speed: 90.0,
-        peak_radius: 18.0,
+        peak_radius: 3.5,
+        hit_radius: 8.0,
         rings: 4,
-        ring_gap: 0.16,
-        ring_size: 1.1,
+        ring_gap: 0.022,
+        ring_size: 0.42,
         color: Vec3::new(0.15, 0.85, 1.0),
-        alpha: 1.0,
-        emissive: 0.55,
+        alpha: 0.95,
+        emissive: 0.9,
         fade: 0.3,
-        muzzle_pulse: 8.0,
+        muzzle_pulse: 2.5,
         hull: [10.0, 16.0],
         cloth: [40.0, 60.0],
         knock: 8.0,
@@ -157,8 +161,8 @@ fn default_high() -> Mode {
 }
 
 /// Not retail: a yawing horn turret in the gun's local frame. The turntable sits on the origin, which is the hardpoint,
-/// so the barrel entity's traverse spins the whole horn. The riser is short and under the barrel's balance point: about
-/// 60% of the length is the barrel forward (−Z, the axis a retail barrel fires along) and about 40% is the housing aft.
+/// so the barrel entity's traverse spins the whole horn. The barrel runs forward (−Z, the axis a retail barrel fires along).
+/// The counterweight is an upright tank on the turntable, just aft of the elbow, and it stays inside the turntable's radius.
 /// Lengths are world units.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HornShape {
@@ -173,12 +177,12 @@ pub struct HornShape {
     pub bell_radius: f32,
     /// Iron bands along the barrel.
     pub flange_count: u32,
-    /// Compressor drum behind the elbow, the counterweight. About two thirds of the forward reach, so the silhouette is 40/60.
-    pub housing_length: f32,
-    pub housing_radius: f32,
+    /// Upright compressor tank on the turntable, aft of the elbow. Taller than the barrel is long behind the pivot.
+    pub tank_height: f32,
+    pub tank_radius: f32,
     /// Barrel and bell, sRGB 0..1. Default is aged brass `#B08D57`.
     pub colour: Vec3,
-    /// Turntable, riser, bands and housing. Default is dark iron `#3A3A3A`.
+    /// Turntable, riser, bands and tank. Default is dark iron `#3A3A3A`.
     pub trim_colour: Vec3,
     /// Extra scale at the top of the firing pulse (0.10 grows the horn by 10%).
     pub flare: f32,
@@ -186,23 +190,21 @@ pub struct HornShape {
 
 impl Default for HornShape {
     fn default() -> Self {
-        // Barrel is about three quarters of the old 5.4 diaphone. The housing is filled in below so the pivot sits at 40/60.
-        let mut horn = HornShape {
-            riser_height: 0.42,
-            riser_radius: 0.32,
-            elbow_radius: 0.58,
-            barrel_length: 4.05,
-            barrel_radius: 0.36,
-            bell_radius: 0.72,
-            flange_count: 3,
-            housing_length: 0.0,
-            housing_radius: 0.55,
+        // Barrel is about 0.7 of the previous 4.05. The tank stands on the turntable instead of a drum aft.
+        HornShape {
+            riser_height: 0.36,
+            riser_radius: 0.28,
+            elbow_radius: 0.48,
+            barrel_length: 2.835,
+            barrel_radius: 0.30,
+            bell_radius: 0.60,
+            flange_count: 2,
+            tank_height: 1.15,
+            tank_radius: 0.22,
             colour: brass(),
             trim_colour: iron(),
             flare: 0.10,
-        };
-        horn.housing_length = horn.balanced_housing();
-        horn
+        }
     }
 }
 
@@ -242,7 +244,7 @@ impl HornShape {
         if bell < barrel_radius * 1.6 {
             bell = barrel_radius * 2.0;
         }
-        let mut horn = HornShape {
+        HornShape {
             riser_height: num(&v["riser_height"], d.riser_height).clamp(0.15, 4.0),
             riser_radius: num(&v["riser_radius"], d.riser_radius).clamp(0.05, 1.5),
             elbow_radius: num(&v["elbow_radius"], d.elbow_radius).clamp(0.15, 3.0),
@@ -250,26 +252,22 @@ impl HornShape {
             barrel_radius,
             bell_radius: bell,
             flange_count: u32n(&v["flange_count"], d.flange_count).clamp(0, 6),
-            housing_length: num(&v["housing_length"], 0.0).clamp(0.0, 12.0),
-            housing_radius: num(&v["housing_radius"], d.housing_radius).clamp(0.1, 2.0),
+            tank_height: num(&v["tank_height"], d.tank_height).clamp(0.3, 4.0),
+            tank_radius: num(&v["tank_radius"], d.tank_radius).clamp(0.06, 1.2),
             colour: v.get("colour").or_else(|| v.get("color")).map(|c| colour_of(c, d.colour)).unwrap_or(d.colour),
             trim_colour: v.get("trim_colour").or_else(|| v.get("trim_color")).map(|c| colour_of(c, d.trim_colour)).unwrap_or(d.trim_colour),
             flare: num(&v["flare"], d.flare).clamp(0.0, 0.5),
-        };
-        if v.get("housing_length").is_none() {
-            horn.housing_length = horn.balanced_housing();
         }
-        horn
     }
 
-    /// Housing that puts 40% of the tip-to-tip length behind the turntable.
-    pub fn balanced_housing(&self) -> f32 {
-        self.mouth_forward() * 0.40 / 0.60
-    }
-
-    /// Round turntable under the riser. Wider than the post, and wider than the drum.
+    /// Round turntable under the riser. Wider than the post and wider than the tank.
     pub fn base_radius(&self) -> f32 {
-        (self.riser_radius * 2.8).max(self.housing_radius * 1.2)
+        (self.riser_radius * 2.8).max(self.tank_radius * 2.6)
+    }
+
+    /// Tank centre, aft of the pivot (+Z). The tank's rim stays inside the turntable.
+    pub fn tank_aft(&self) -> f32 {
+        (self.base_radius() - self.tank_radius - 0.04).max(0.05)
     }
 
     /// Centreline radius of the bend. Kept wider than the pipe so the elbow does not cut itself.
@@ -323,7 +321,7 @@ pub struct Foghorn {
     pub reload: f32,
     pub points: u32,
     pub arc_deg: f32,
-    /// Older files set this as the cone slab. Accepted so they still parse; the packet hit is the disc (`peak_radius`).
+    /// Older files set this as the cone slab. Accepted so they still parse; the packet hit is the disc (`hit_radius`).
     pub thickness: f32,
     pub ai_high_beyond: f32,
     pub sound: (String, f32, f32),
@@ -744,7 +742,8 @@ struct Wave {
 
 #[derive(Resource, Clone)]
 pub(crate) struct HornMeshes {
-    ring: Handle<Mesh>,
+    ring_low: Handle<Mesh>,
+    ring_high: Handle<Mesh>,
     horn: Handle<Mesh>,
     trim: Handle<Mesh>,
     paint: Handle<StandardMaterial>,
@@ -834,7 +833,8 @@ pub fn packet_radius(peak: f32, dist: f32, range: f32) -> f32 {
     peak.max(0.0) * envelope(dist / range)
 }
 
-/// One staggered ring: distance along the shot and its current radius. `None` before it leaves the bell or after max range.
+/// One staggered ring: distance along the shot and its hit radius. `None` before it leaves the bell or after max range.
+/// The drawn ring uses `peak_radius`; this disc is `hit_radius`.
 pub fn ring_flight(mode: &Mode, age: f32, index: u32) -> Option<(f32, f32)> {
     let t = age - index as f32 * mode.ring_gap;
     if t <= 0.0 {
@@ -844,7 +844,7 @@ pub fn ring_flight(mode: &Mode, age: f32, index: u32) -> Option<(f32, f32)> {
     if dist <= 0.0 || dist > mode.range {
         return None;
     }
-    Some((dist, packet_radius(mode.peak_radius, dist, mode.range)))
+    Some((dist, packet_radius(mode.hit_radius, dist, mode.range)))
 }
 
 /// The packet disc on the horizontal plane: centre plus current radius, grown by the target's hull radius. Height is ignored,
@@ -1000,7 +1000,7 @@ fn dress_waves(
             continue;
         }
         let mode = fog.mode(wave.high);
-        let mesh = meshes.ring.clone();
+        let mesh = if wave.high { meshes.ring_high.clone() } else { meshes.ring_low.clone() };
         let pulse_mat = mats.add(glow_material(mode.color, mode.emissive, mode.alpha));
         commands
             .entity(e)
@@ -1269,13 +1269,18 @@ fn pedestal_path(h: &HornShape) -> Vec<(Vec3, f32)> {
     p
 }
 
-/// Iron drum behind the elbow, ending at `housing_length` so the aft tip is that far from the pivot.
-fn housing_path(h: &HornShape) -> Vec<(Vec3, f32)> {
-    let y = h.barrel_height();
-    let hr = h.housing_radius.max(h.barrel_radius * 1.15);
-    let hl = h.housing_length.max(0.2);
-    let neck = h.barrel_radius * 1.05;
-    vec![(Vec3::new(0.0, y, -0.1), neck), (Vec3::new(0.0, y, hl * 0.18), hr), (Vec3::new(0.0, y, hl * 0.86), hr), (Vec3::new(0.0, y, hl), hr * 0.42)]
+/// Iron tank standing on the turntable, just aft of the elbow. Its rim stays inside `base_radius`.
+fn tank_path(h: &HornShape) -> Vec<(Vec3, f32)> {
+    let r = h.tank_radius.max(0.08);
+    let z = h.tank_aft();
+    let top = h.tank_height.max(h.barrel_height() + 0.15);
+    vec![
+        (Vec3::new(0.0, 0.06, z), r),
+        (Vec3::new(0.0, 0.12, z), r * 0.92),
+        (Vec3::new(0.0, top * 0.7, z), r * 0.92),
+        (Vec3::new(0.0, top * 0.94, z), r * 0.84),
+        (Vec3::new(0.0, top, z), r * 0.32),
+    ]
 }
 
 /// Iron bands on the barrel, each a short raised ring. Not part of the brass sweep, so they can take the trim colour.
@@ -1307,7 +1312,7 @@ fn bore_path(h: &HornShape) -> Vec<(Vec3, f32)> {
     vec![(mouth, bell * 0.78), (mouth + back, bell * 0.5), (mouth + back + Vec3::new(0.0, 0.0, h.barrel_length * 0.06), h.barrel_radius * 0.72)]
 }
 
-/// Brass barrel and bell, and the iron turntable, drum and bands. The saddle is gone: the pivot is the turntable.
+/// Brass barrel and bell, and the iron turntable, tank and bands. The pivot is the turntable.
 fn horn_parts(h: &HornShape) -> (Mesh, Mesh) {
     const AROUND: usize = 24;
     let mut brass = Tube::new();
@@ -1318,7 +1323,7 @@ fn horn_parts(h: &HornShape) -> (Mesh, Mesh) {
     let mut iron = Tube::new();
     let foot = iron.sweep(&pedestal_path(h), AROUND);
     iron.cap(Vec3::ZERO, Vec3::NEG_Y, foot, AROUND, true);
-    iron.sweep(&housing_path(h), AROUND);
+    iron.sweep(&tank_path(h), AROUND);
     for band in band_paths(h) {
         iron.sweep(&band, AROUND);
     }
@@ -1418,13 +1423,18 @@ pub fn plugin(app: &mut App) {
     }
 }
 
+/// Outer radius 1. The hole leaves a band of `tube/peak`, which becomes `tube` world units when the ring is scaled to `peak`.
+fn ring_annulus(peak: f32, tube: f32) -> Mesh {
+    let frac = (tube / peak.max(tube + 0.2)).clamp(0.08, 0.4);
+    Annulus::new((1.0 - frac).clamp(0.55, 0.92), 1.0).mesh().resolution(72).build()
+}
+
 fn setup_meshes(mut commands: Commands, fog: Res<Foghorn>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>) {
-    // Flat annulus (hole is empty geometry). Torus::new is (inner, outer); the old (1.0, RING_MINOR) call was reversed and bloated into discs.
-    let ring = Annulus::new(RING_INNER, 1.0).mesh().resolution(72).build();
     let (horn, trim) = horn_parts(&fog.horn);
     // Aged brass, moderately rough. The fittings are darker and duller.
     commands.insert_resource(HornMeshes {
-        ring: meshes.add(ring),
+        ring_low: meshes.add(ring_annulus(fog.low.peak_radius, fog.low.ring_size)),
+        ring_high: meshes.add(ring_annulus(fog.high.peak_radius, fog.high.ring_size)),
         horn: meshes.add(horn),
         trim: meshes.add(trim),
         paint: mats.add(metal(fog.horn.colour, 0.84, 0.44)),
@@ -1477,6 +1487,8 @@ mod tests {
         let low = default_low();
         let high = default_high();
         assert!(low.peak_radius > high.peak_radius);
+        assert!(low.hit_radius > low.peak_radius && high.hit_radius > high.peak_radius, "the hit disc is wider than the drawn packet");
+        assert!(low.speed * low.ring_gap * 3.0 < 10.0, "the four rings sit in a short packet");
         assert!(envelope(0.0).abs() < 1e-5 && envelope(1.0).abs() < 1e-5);
         assert!((envelope(0.5) - 1.0).abs() < 1e-5);
         assert!(envelope(0.25) < envelope(0.5) && (envelope(0.25) - envelope(0.75)).abs() < 1e-5);
@@ -1495,7 +1507,7 @@ mod tests {
             let (dist, radius) = ring_flight(&low, age, i).expect("in flight");
             assert!(dist < prev, "ring {i} trails the one ahead of it");
             prev = dist;
-            assert!((radius - packet_radius(low.peak_radius, dist, low.range)).abs() < 1e-4);
+            assert!((radius - packet_radius(low.hit_radius, dist, low.range)).abs() < 1e-4, "the flight disc is the hit radius");
         }
         let step = low.speed * low.ring_gap;
         let (lead, _) = ring_flight(&low, age, 0).unwrap();
@@ -1567,15 +1579,18 @@ mod tests {
         let origin = Vec3::ZERO;
         let dir = Vec3::NEG_Z;
         assert!(fog.low.peak_radius > fog.high.peak_radius);
+        assert!(fog.low.hit_radius > fog.low.peak_radius);
         for high in [false, true] {
             let mode = fog.mode(high);
             let dist = mode.range * 0.5;
-            let radius = packet_radius(mode.peak_radius, dist, mode.range);
-            assert!((radius - mode.peak_radius).abs() < 1e-3, "mid-flight is the peak");
+            let drawn = packet_radius(mode.peak_radius, dist, mode.range);
+            let radius = packet_radius(mode.hit_radius, dist, mode.range);
+            assert!((drawn - mode.peak_radius).abs() < 1e-3, "mid-flight is the visual peak");
+            assert!(radius > drawn, "gameplay reaches past the drawn ring");
             let target = origin + dir * dist + Vec3::Y * 8.0;
             assert!(packet_hits(origin, dir, dist, radius, target, 10.0), "{} disc covers a raised hull", if high { "high" } else { "low" });
-            let beside = origin + dir * dist + Vec3::X * (mode.peak_radius + 25.0);
-            assert!(!packet_hits(origin, dir, dist, radius, beside, 10.0), "outside the peak disc");
+            let beside = origin + dir * dist + Vec3::X * (mode.hit_radius + 25.0);
+            assert!(!packet_hits(origin, dir, dist, radius, beside, 10.0), "outside the hit disc");
             let (class, mut hp) = mid_range_target();
             let mut rng = SimRng::new(1);
             let damage = apply_wave_damage(&class, &mut hp, mode, 1.0, 0.0, &mut rng);
@@ -1595,14 +1610,14 @@ mod tests {
     fn the_turret_balances_on_its_turntable_and_opens_a_bell_forward() {
         use bevy::mesh::VertexAttributeValues;
         let horn = HornShape::default();
-        assert!((horn.barrel_length - 5.4 * 0.75).abs() < 0.02, "the barrel is about three quarters of the old diaphone");
+        assert!((horn.barrel_length - 4.05 * 0.7).abs() < 0.02, "the barrel is about 0.7 of the previous horn");
         assert!(horn.riser_height < 0.6, "the riser is short");
+        assert!(horn.tank_height > horn.barrel_height(), "the tank stands above the elbow");
         let bell_d = horn.bell_radius * 2.0;
         let narrow_d = horn.barrel_radius * 2.0;
         assert!((bell_d / narrow_d - 2.0).abs() < 0.15, "the bell is about twice the narrow barrel");
         assert!((horn.flange_count >= 2) && horn.flange_count <= 3);
-        let share = horn.housing_length / (horn.housing_length + horn.mouth_forward());
-        assert!((share - 0.40).abs() < 0.01, "about 40% of the length sits behind the pivot ({share})");
+        assert!(horn.tank_aft() + horn.tank_radius <= horn.base_radius() + 1e-3, "the tank stays inside the turntable");
         assert!((horn.colour - brass()).length() < 1e-3 && (horn.trim_colour - iron()).length() < 1e-3);
         let (brass_mesh, iron_mesh) = horn_parts(&horn);
         let positions = |mesh: &Mesh| {
@@ -1623,8 +1638,8 @@ mod tests {
         let mouth = horn.mouth_local();
         let min_z = brass_pos.iter().map(|p| p[2]).fold(f32::MAX, f32::min);
         assert!((min_z - mouth.z).abs() < 0.08, "the bell is the forward end ({min_z} vs {})", mouth.z);
-        let max_z = iron_pos.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
-        assert!((max_z - horn.housing_length).abs() < 0.08, "the drum ends the housing length aft ({max_z})");
+        let max_z = iron_pos.iter().chain(brass_pos.iter()).map(|p| p[2]).fold(f32::MIN, f32::max);
+        assert!(max_z <= horn.base_radius() + 0.05, "nothing sticks past the turntable ({max_z} vs {})", horn.base_radius());
         let mut mouth_r = 0.0_f32;
         let mut narrow_r = 0.0_f32;
         let z_narrow = -(horn.elbow() + horn.barrel_length * 0.12);
@@ -1641,7 +1656,7 @@ mod tests {
         }
         assert!(mouth_r > horn.bell_radius * 0.95, "the mouth is the bell ({mouth_r})");
         assert!(narrow_r > 0.0 && mouth_r > narrow_r * 1.7, "the bell is about twice the narrow end ({mouth_r} vs {narrow_r})");
-        let (mut riser, mut base, mut drum) = (false, false, false);
+        let (mut riser, mut base, mut tank) = (false, false, false);
         for p in &iron_pos {
             if (0.16..horn.riser_height * 0.9).contains(&p[1]) {
                 let rr = (p[0] * p[0] + p[2] * p[2]).sqrt();
@@ -1652,14 +1667,14 @@ mod tests {
             if p[1].abs() < 0.08 && (p[0] * p[0] + p[2] * p[2]).sqrt() > horn.riser_radius * 2.0 {
                 base = true;
             }
-            if p[2] > horn.housing_length * 0.4 && (p[1] - horn.barrel_height()).abs() < horn.housing_radius {
-                drum = true;
+            if p[2] > horn.riser_radius && p[1] > horn.barrel_height() && p[2] < horn.base_radius() {
+                tank = true;
             }
             assert!(p[1] > 0.15 || p[2] > -horn.base_radius() - 0.2, "no bracket from the barrel down to the deck");
         }
         assert!(riser, "a short riser leaves the turntable");
         assert!(base, "a round turntable sits on the deck");
-        assert!(drum, "a housing drum sits behind the elbow");
+        assert!(tank, "an upright tank stands behind the elbow");
     }
 
     #[test]
@@ -1685,26 +1700,25 @@ mod tests {
         for (name, spec) in [
             ("Ship_Navy_ManOWar_Foghorn", vec!["@mortar".to_string()]),
             ("Ship_Procyon_ManOWar_Foghorn", vec!["@mortar".to_string()]),
-            ("Ship_Navy_Frigate_Foghorn", vec!["@forward_center".to_string()]),
+            ("Ship_Navy_Frigate_Foghorn", vec!["Port_Medmount1".to_string(), "Starboard_Medmount1".to_string()]),
             ("Ship_Procyon_Frigate_Foghorn", vec!["Forward_Heavymount".to_string()]),
             ("Ship_Pirate_Barque_Foghorn", vec!["Forward_Medmount".to_string()]),
-            ("Ship_Pirate_Galleon_Foghorn", vec!["Port_Heavymount1".to_string(), "Starboard_Heavymount1".to_string()]),
         ] {
             let fit = &fog.ships[name];
             assert_eq!(fit.replaces, spec, "{name}");
             assert!(fit.pos.is_none(), "{name} takes the hardpoint, not an offset");
+            assert!(fit.mount_pos.is_none(), "{name} sits on the gun");
             assert!(fit.scale < 1.0, "{name} is scaled down onto a gun mount");
         }
-        let navy = &fog.ships["Ship_Navy_Frigate_Foghorn"];
-        assert_eq!(navy.else_replaces, vec!["Port_Medmount1".to_string(), "Starboard_Medmount1".to_string()]);
-        assert!(navy.mount_pos.is_none());
-        let galleon = &fog.ships["Ship_Pirate_Galleon_Foghorn"];
-        let bow = crate::data::conv(0.0, 11.5, 3.94);
-        assert_eq!(galleon.mount_pos, Some(bow));
+        assert_eq!(fog.ships.len(), 5);
+        assert!(!fog.ships.contains_key("Ship_Pirate_Galleon_Foghorn"));
+        assert!((fog.low.peak_radius - 7.0).abs() < 0.05 && (fog.high.peak_radius - 3.5).abs() < 0.05);
+        assert!((fog.low.hit_radius - 14.0).abs() < 0.05 && (fog.high.hit_radius - 8.0).abs() < 0.05);
+        assert!(fog.low.speed * fog.low.ring_gap < 3.0, "Low rings are a couple of units apart");
+        assert!((fog.horn.barrel_length - 2.835).abs() < 0.02);
+        assert!(fog.horn.tank_aft() + fog.horn.tank_radius <= fog.horn.base_radius() + 1e-3);
         assert!((fog.horn.colour - brass()).length() < 1e-3);
         assert!((fog.horn.trim_colour - iron()).length() < 1e-3);
-        let share = fog.horn.housing_length / (fog.horn.housing_length + fog.horn.mouth_forward());
-        assert!((share - 0.40).abs() < 0.01, "the file's housing balances the barrel");
     }
 
     fn placed(label: &str, gun: &str, x: f32, forward: f32, up: f32) -> HardpointSeat {
@@ -1758,14 +1772,16 @@ mod tests {
         let none = derive_mount(&[port.clone(), star.clone()], &["@forward_center".into()], &[], Vec3::ZERO, 50.0);
         assert!(none.is_none(), "a broadside pair is not a centreline gun");
         let to_mount = |s: &HardpointSeat| Mount { pos: s.pos, rot: s.rot, arc: s.arc, gun: s.gun.clone(), bank: s.bank, parent: s.parent, label: s.label.clone() };
-        let bow = crate::data::conv(0.0, 11.5, 3.94);
-        let mut galleon = crate::fixed_tests::synthetic_class();
-        galleon.mounts = [port.clone(), star.clone()].iter().map(to_mount).collect();
-        let heavy = fit_of(vec!["Port_Heavymount1".into(), "Starboard_Heavymount1".into()], vec![], Some(bow));
-        let parent = [port.clone(), star.clone()];
-        assert!(take_hardpoints(&mut galleon, &parent, &heavy));
-        assert!(galleon.mounts.iter().all(|m| m.label != "Port_Heavymount1" && m.label != "Starboard_Heavymount1"));
-        let horn = galleon.mounts.iter().find(|m| m.gun == GUN).unwrap();
+        let bow = crate::data::conv(0.0, 9.0, 4.0);
+        let mut hull = crate::fixed_tests::synthetic_class();
+        let bow_port = placed("Bow_Port", "Gun_CannonBall_Light", -1.2, 9.0, 3.0);
+        let bow_star = placed("Bow_Star", "Gun_CannonBall_Light", 1.2, 9.0, 3.0);
+        let parent = [bow_port, bow_star];
+        hull.mounts = parent.iter().map(to_mount).collect();
+        let heavy = fit_of(vec!["Bow_Port".into(), "Bow_Star".into()], vec![], Some(bow));
+        assert!(take_hardpoints(&mut hull, &parent, &heavy));
+        assert!(hull.mounts.iter().all(|m| m.label != "Bow_Port" && m.label != "Bow_Star"));
+        let horn = hull.mounts.iter().find(|m| m.gun == GUN).unwrap();
         assert_eq!(horn.pos, bow);
         assert_eq!(horn.rot, Quat::IDENTITY, "the new bow mount faces forward");
         assert!((horn.arc - 50.0_f32.to_radians()).abs() < 1e-4);

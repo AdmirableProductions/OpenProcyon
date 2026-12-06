@@ -3,5 +3,5 @@
   "name": "Foghorn",
   "version": "0.2",
   "category": "Gameplay",
-  "description": "Not in the original game: changes battles. Adds a Foghorn copy of six large hulls (Navy Man-O-War and Frigate, Pirate Galleon and Barque, Procyon Man-O-War and Frigate) without changing the originals. The bow horn is a signal-red diaphone on the forecastle and fires a sound packet whose rings swell and shrink: Low (wide) does moderate hull damage, shoves ships hard and slows them; High (tight) does little hull damage but hurts sails and stuns gunners so they reload slower. The copies are in the fleet list and a computer fleet can buy them. Press H or the Horn plate to switch. All numbers are in data/foghorn.json."
+  "description": "Not in the original game: changes battles. Adds a Foghorn copy of five large hulls (Navy Man-O-War and Frigate, Pirate Barque, Procyon Man-O-War and Frigate) without changing the originals. The bow horn is a brass turret on the forecastle and fires a small sound packet whose rings swell and shrink: Low does moderate hull damage, shoves ships hard and slows them; High does little hull damage but hurts sails and stuns gunners so they reload slower. The copies are in the fleet list and a computer fleet can buy them. Press H or the Horn plate to switch. All numbers are in data/foghorn.json."
 }

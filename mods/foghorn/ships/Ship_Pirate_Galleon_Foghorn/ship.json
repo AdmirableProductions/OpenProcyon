@@ -1,7 +1,0 @@
-{
-  "extends": "Ship_Pirate_Galleon",
-  "model": "Ship_Pirate_Galleon",
-  "geometry": "Ship_Pirate_Galleon",
-  "display_name": "FOGHORN_PIRATE_GALLEON",
-  "skirmish": true
-}

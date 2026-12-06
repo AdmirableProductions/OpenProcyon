@@ -26,18 +26,18 @@
       [
         0.0,
         3.315,
-        0.84
+        1.38
       ]
     ],
     "horn": {
-      "riser_height": 0.36,
+      "riser_height": 0.9,
       "riser_radius": 0.28,
       "elbow_radius": 0.48,
       "barrel_length": 2.835,
       "barrel_radius": 0.3,
       "bell_radius": 0.6,
       "flange_count": 2,
-      "tank_height": 1.15,
+      "tank_height": 1.69,
       "tank_radius": 0.22,
       "colour": "#B08D57",
       "trim_colour": "#3A3A3A",
@@ -46,11 +46,11 @@
   },
   "low": {
     "range": 200.0,
-    "speed": 55.0,
+    "speed": 85.0,
     "peak_radius": 7.0,
     "hit_radius": 14.0,
     "rings": 4,
-    "ring_gap": 0.04,
+    "ring_gap": 0.026,
     "ring_size": 0.65,
     "color": [
       1.0,
@@ -62,12 +62,12 @@
     "fade": 0.3,
     "muzzle_pulse": 4.0,
     "hull": [
-      40.0,
-      60.0
+      32.0,
+      48.0
     ],
     "cloth": [
-      20.0,
-      30.0
+      8.0,
+      14.0
     ],
     "knock": 70.0,
     "slow_time": 7.0,
@@ -77,11 +77,11 @@
   },
   "high": {
     "range": 280.0,
-    "speed": 90.0,
+    "speed": 135.0,
     "peak_radius": 3.5,
     "hit_radius": 8.0,
     "rings": 4,
-    "ring_gap": 0.022,
+    "ring_gap": 0.015,
     "ring_size": 0.42,
     "color": [
       0.15,
@@ -93,12 +93,12 @@
     "fade": 0.3,
     "muzzle_pulse": 2.5,
     "hull": [
-      10.0,
-      16.0
+      6.0,
+      12.0
     ],
     "cloth": [
-      40.0,
-      60.0
+      36.0,
+      54.0
     ],
     "knock": 8.0,
     "slow_time": 0.0,

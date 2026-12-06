@@ -92,7 +92,7 @@ impl Mode {
             peak_radius: num(&v["peak_radius"], d.peak_radius).max(0.5),
             hit_radius: num(&v["hit_radius"], d.hit_radius).max(0.5),
             rings: u32n(&v["rings"], d.rings).clamp(1, 12),
-            ring_gap: num(&v["ring_gap"], d.ring_gap).max(0.02),
+            ring_gap: num(&v["ring_gap"], d.ring_gap).max(0.008),
             ring_size: num(&v["ring_size"], d.ring_size).max(0.02),
             color: color(&v["color"], d.color),
             alpha: num(&v["alpha"], d.alpha).clamp(0.05, 1.0),
@@ -114,19 +114,19 @@ impl Mode {
 fn default_low() -> Mode {
     Mode {
         range: 200.0,
-        speed: 55.0,
+        speed: 85.0,
         peak_radius: 7.0,
         hit_radius: 14.0,
         rings: 4,
-        ring_gap: 0.04,
+        ring_gap: 0.026,
         ring_size: 0.65,
         color: Vec3::new(1.0, 0.55, 0.12),
         alpha: 0.95,
         emissive: 0.75,
         fade: 0.3,
         muzzle_pulse: 4.0,
-        hull: [40.0, 60.0],
-        cloth: [20.0, 30.0],
+        hull: [32.0, 48.0],
+        cloth: [8.0, 14.0],
         knock: 70.0,
         slow_time: 7.0,
         slow: 0.5,
@@ -138,19 +138,19 @@ fn default_low() -> Mode {
 fn default_high() -> Mode {
     Mode {
         range: 280.0,
-        speed: 90.0,
+        speed: 135.0,
         peak_radius: 3.5,
         hit_radius: 8.0,
         rings: 4,
-        ring_gap: 0.022,
+        ring_gap: 0.015,
         ring_size: 0.42,
         color: Vec3::new(0.15, 0.85, 1.0),
         alpha: 0.95,
         emissive: 0.9,
         fade: 0.3,
         muzzle_pulse: 2.5,
-        hull: [10.0, 16.0],
-        cloth: [40.0, 60.0],
+        hull: [6.0, 12.0],
+        cloth: [36.0, 54.0],
         knock: 8.0,
         slow_time: 0.0,
         slow: 0.0,
@@ -192,14 +192,14 @@ impl Default for HornShape {
     fn default() -> Self {
         // Barrel is about 0.7 of the previous 4.05. The tank stands on the turntable instead of a drum aft.
         HornShape {
-            riser_height: 0.36,
+            riser_height: 0.90,
             riser_radius: 0.28,
             elbow_radius: 0.48,
             barrel_length: 2.835,
             barrel_radius: 0.30,
             bell_radius: 0.60,
             flange_count: 2,
-            tank_height: 1.15,
+            tank_height: 1.69,
             tank_radius: 0.22,
             colour: brass(),
             trim_colour: iron(),
@@ -855,17 +855,26 @@ pub fn packet_hits(origin: Vec3, dir: Vec3, dist: f32, radius: f32, target: Vec3
     (target.with_y(0.0) - center).length() <= radius.max(0.0) + hull.max(0.0)
 }
 
-/// Apply one wave's hull and sail rolls to every section. Returns the total hit-point loss.
+fn is_cloth(class: &crate::data::Class, k: usize) -> bool {
+    material_key(&class.sections[k].material) == "Cloth"
+}
+
+/// The living section of `cloth` with the most hit points left. One shell strikes one section; the fullest is the one still in the fight.
+fn fullest_section(class: &crate::data::Class, hp: &Health, cloth: bool) -> Option<usize> {
+    (0..class.sections.len()).filter(|&k| k < hp.sections.len() && is_cloth(class, k) == cloth && hp.sections[k] > 0.0).max_by(|&a, &b| hp.sections[a].total_cmp(&hp.sections[b]))
+}
+
+/// Apply one packet. `hull` and `cloth` are each a single shell-style roll, in the same hit points as a cannon, and each lands on one section.
+/// Returns the hit points actually removed. Not retail.
 pub fn apply_wave_damage(class: &crate::data::Class, hp: &mut Health, mode: &Mode, scale: f32, invuln: f32, rng: &mut SimRng) -> f32 {
-    let mut total = 0.0;
-    for k in 0..class.sections.len() {
-        let before = hp.sections.get(k).copied().unwrap_or(0.0);
-        let cloth = material_key(&class.sections[k].material) == "Cloth";
-        let [lo, hi] = if cloth { mode.cloth } else { mode.hull };
-        damage_section(class, hp, k, lo * scale, hi * scale, invuln, rng);
-        total += (before - hp.sections[k]).max(0.0);
+    let before_core = hp.core;
+    let before_secs = hp.sections.clone();
+    for (cloth, range) in [(false, mode.hull), (true, mode.cloth)] {
+        let Some(k) = fullest_section(class, hp, cloth) else { continue };
+        damage_section(class, hp, k, range[0] * scale, range[1] * scale, invuln, rng);
     }
-    total
+    let sections: f32 = before_secs.iter().zip(&hp.sections).map(|(was, now)| (was - now).max(0.0)).sum();
+    sections + (before_core - hp.core).max(0.0)
 }
 
 fn travel_fade(dist: f32, range: f32, fade: f32) -> f32 {
@@ -1100,9 +1109,7 @@ fn tick_waves(
                     class = %class.name,
                     mode = if wave.high { "high" } else { "low" },
                     damage,
-                    hull = ?mode.hull,
-                    cloth = ?mode.cloth,
-                    "foghorn hit"
+                    "foghorn hit once"
                 );
                 apply_knock(&mut drift.0, wave.dir, mode.knock);
                 if mode.slow_time > 0.0 && mode.slow > 0.0 {
@@ -1574,6 +1581,26 @@ mod tests {
     }
 
     #[test]
+    fn one_packet_rolls_each_material_once() {
+        use crate::data::Section;
+        let hull = || Section { material: "Hull Wood".into(), hp: 500.0, vital: true, ..default() };
+        let sail = || Section { material: "Sail Cloth".into(), hp: 200.0, vital: false, ..default() };
+        let class = crate::data::Class {
+            name: "Ship_Pirate_Schooner".into(),
+            sections: vec![hull(), hull(), hull(), hull(), sail(), sail(), sail()],
+            ..crate::fixed_tests::synthetic_class()
+        };
+        let mut hp = Health { sections: vec![500.0, 500.0, 500.0, 500.0, 200.0, 200.0, 200.0], core: 400.0, destroyed: false };
+        let mode = default_low();
+        let mut rng = SimRng::new(4);
+        let damage = apply_wave_damage(&class, &mut hp, &mode, 1.0, 0.0, &mut rng);
+        let hurt_hull = hp.sections[..4].iter().filter(|h| **h < 500.0).count();
+        let hurt_sail = hp.sections[4..].iter().filter(|h| **h < 200.0).count();
+        assert_eq!((hurt_hull, hurt_sail), (1, 1), "a packet is one hull hit and one sail hit");
+        assert!(damage + 0.5 >= mode.hull[0] + mode.cloth[0] && damage <= mode.hull[1] + mode.cloth[1] + 0.5, "the total is the two rolls, not one per section ({damage})");
+    }
+
+    #[test]
     fn mid_flight_disc_hits_a_raised_hull_and_both_modes_still_damage_it() {
         let fog = Foghorn::parse(&serde_json::json!({}));
         let origin = Vec3::ZERO;
@@ -1594,14 +1621,16 @@ mod tests {
             let (class, mut hp) = mid_range_target();
             let mut rng = SimRng::new(1);
             let damage = apply_wave_damage(&class, &mut hp, mode, 1.0, 0.0, &mut rng);
-            assert!(damage > 0.0, "{} wave deals damage", if high { "high" } else { "low" });
-            assert!(hp.sections[0] < 200.0 && hp.sections[1] < 200.0, "hull sections take a roll");
-            assert!(hp.sections[2] < 100.0, "sail section takes a roll");
+            let hull_lost: Vec<f32> = hp.sections[..2].iter().map(|h| 200.0 - h).collect();
+            let sail_lost = 100.0 - hp.sections[2];
+            assert_eq!(hull_lost.iter().filter(|d| **d > 0.0).count(), 1, "one hull section takes the roll");
+            assert!((damage - (hull_lost.iter().sum::<f32>() + sail_lost)).abs() < 0.5, "the logged damage is what the ship lost");
+            let hull_hit = hull_lost.iter().copied().sum::<f32>();
+            assert!(hull_hit + 0.5 >= mode.hull[0] && hull_hit <= mode.hull[1] + 0.5, "hull loss is one roll");
+            assert!(sail_lost + 0.5 >= mode.cloth[0] && sail_lost <= mode.cloth[1] + 0.5, "sail loss is one roll");
             if high {
-                assert!(200.0 - hp.sections[0] >= mode.hull[0] - 0.5, "high hull is the lighter roll");
-                assert!(100.0 - hp.sections[2] >= mode.cloth[0] - 0.5, "high frequency hurts cloth");
-            } else {
-                assert!(200.0 - hp.sections[0] >= mode.hull[0] - 0.5, "low frequency hurts hull");
+                assert!(mode.hull[1] < fog.low.hull[0], "high hull is the lighter table");
+                assert!(mode.cloth[0] > fog.low.cloth[1], "high frequency hurts cloth");
             }
         }
     }
@@ -1611,7 +1640,7 @@ mod tests {
         use bevy::mesh::VertexAttributeValues;
         let horn = HornShape::default();
         assert!((horn.barrel_length - 4.05 * 0.7).abs() < 0.02, "the barrel is about 0.7 of the previous horn");
-        assert!(horn.riser_height < 0.6, "the riser is short");
+        assert!((horn.riser_height - 0.9).abs() < 0.02, "the riser clears the bulwarks");
         assert!(horn.tank_height > horn.barrel_height(), "the tank stands above the elbow");
         let bell_d = horn.bell_radius * 2.0;
         let narrow_d = horn.barrel_radius * 2.0;
@@ -1712,6 +1741,10 @@ mod tests {
         }
         assert_eq!(fog.ships.len(), 5);
         assert!(!fog.ships.contains_key("Ship_Pirate_Galleon_Foghorn"));
+        assert!((fog.low.speed - 85.0).abs() < 0.1 && (fog.high.speed - 135.0).abs() < 0.1);
+        assert!((fog.low.range - 200.0).abs() < 0.1 && (fog.high.range - 280.0).abs() < 0.1);
+        assert!((fog.low.hull[0] - 32.0).abs() < 0.1 && (fog.high.cloth[0] - 36.0).abs() < 0.1);
+        assert!((fog.horn.riser_height - 0.9).abs() < 0.02);
         assert!((fog.low.peak_radius - 7.0).abs() < 0.05 && (fog.high.peak_radius - 3.5).abs() < 0.05);
         assert!((fog.low.hit_radius - 14.0).abs() < 0.05 && (fog.high.hit_radius - 8.0).abs() < 0.05);
         assert!(fog.low.speed * fog.low.ring_gap < 3.0, "Low rings are a couple of units apart");

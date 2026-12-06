@@ -14,15 +14,14 @@ impact.
 
 - **Ships:** Navy Man-O-War (Foghorn), Navy Frigate (Foghorn), Pirate Barque (Foghorn), Procyon Man-O-War (Foghorn), Procyon
   Frigate (Foghorn). The retail hulls of those names are unchanged, including any StarHammer or IceFist Nova they already carry.
-- **Low frequency** (default, amber): a small mid-range packet (range 200, drawn radius 7, hit radius 14). Heavier hull damage, a hard
-  shove (knock 70: a drift of 70 units/s, about 35 units of coast, past a frigate's length) and a temporary slow.
-- **High frequency** (cyan): a tighter, longer packet (range 280, drawn radius 3.5, hit radius 8). Lighter hull damage, much stronger sail
-  (cloth) damage, and a gunner stun that makes every gun on the target reload more slowly.
+- **Low frequency** (default, amber): a small mid-range packet (range 200, speed 85, drawn radius 7, hit radius 14). One hull roll of 32–48
+  (about one medium cannon shot on wood; a medium cannon is about 30–48) and one sail roll of 8–14, plus the shove (knock 70: a drift of 70 units/s, about 35 units of coast, past a frigate's length) and a temporary slow.
+- **High frequency** (cyan): a tighter, longer packet (range 280, speed 135, drawn radius 3.5, hit radius 8). A light hull roll of 6–12, one sail roll of 36–54, and a gunner stun that makes every gun on the target reload more slowly.
 - Switch with the **Horn** plate beside the command bar, or press **H** (rebindable as "Foghorn Frequency (mods)" in Controls;
   it does not use T or the saw toggle's Y). Computer ships, and a human's secondaries, pick High when the target is farther than
   `ai_high_beyond`, otherwise Low.
 - One packet hits a hull once, hostile ships only, when the disc (`hit_radius` at that point in the flight, plus the hull's radius, on the horizontal
-  plane) overlaps that hull. Click the Foghorn bank, click an enemy, or use panic fire, as with any other direct-fire gun.
+  plane) overlaps that hull. `hull` and `cloth` are each one shell-style roll in hit points, landed on one section of that material, then scaled by the same difficulty factor as a cannon. Click the Foghorn bank, click an enemy, or use panic fire, as with any other direct-fire gun.
 
 All numbers are provisional and live in `data/foghorn.json`. `peak_radius` is the widest drawn ring; `hit_radius` is the widest gameplay disc. `visual.horn` is the turret: `riser_height`, `riser_radius`, `elbow_radius`, `barrel_length`, `barrel_radius`,
 `bell_radius`, `flange_count`, `tank_height`, `tank_radius`, `colour` (barrel and bell, `#B08D57`), `trim_colour` (base, bands and tank, `#3A3A3A`) and `flare` (the scale kick). `visual.muzzles` is the bell mouth in ship

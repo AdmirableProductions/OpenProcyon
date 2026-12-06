@@ -7,7 +7,7 @@ A **Foghorn** is a bow-mounted sonic weapon on the same slot type as the Nova ca
 mount cannot be swapped in outfitting, so the mod does not edit the retail hulls. It adds six ships that `extends` those hulls
 (same model, hit mesh, guns and cost) and fits the horn only on the copies. Each copy is listed on the fleet screen as
 "Navy Frigate (Foghorn)" and the like, in that fleet type's Available Ships list, and a computer fleet can buy one. The turret
-is a procedural signal-red diaphone (a riser, a quarter-turn elbow and a long tapering barrel, bell forward), not the Nova mortar model. It sits on the forecastle, aft of the bowsprit root. A shot is four staggered ring outlines that travel as one
+is a procedural signal-red diaphone (a riser, a quarter-turn elbow and a long tapering barrel, bell forward), not the Nova mortar model. On the Man-O-War copies it replaces the forward Nova or Star mortar. On the frigates, the barque and the galleon it replaces the two forward-most guns and sits at their midpoint, facing forward. `scale` keeps it on the mount. A shot is four staggered ring outlines that travel as one
 packet: the radius swells and shrinks over the flight (widest near the middle), amber for Low and cyan for High, with a short
 muzzle pulse at the bell mouth, a small scale kick on the horn, the retail gravity-charge fire sound, and a scaled etherium-shock
 impact.
@@ -29,7 +29,6 @@ All numbers are provisional and live in `data/foghorn.json`. `low.peak_radius` a
 get. `visual.horn` is the diaphone: `riser_height`, `riser_radius`, `elbow_radius`, `barrel_length`, `barrel_radius`,
 `bell_radius`, `flange_count`, `colour` (`#B3261E`) and `flare` (the scale kick). `visual.muzzles` is the bell mouth in ship
 axes; leave it out and it sits at the mouth (`elbow_radius + barrel_length` forward, `riser_height + elbow_radius` up).
-`ships.<id>.pos` is the deck flange in ship axes (x starboard, y forward, z up). The six positions are a first placement on
-the forecastle (aft of the old stem mount, and higher); check them in game against the bowsprit and the foremast. A variant's
+`ships.<id>.replaces_hardpoints` chooses the parent mounts (`@mortar`, `@forward`, or a hardpoint id). `pos` is an optional offset from that derived point. `scale` is the horn's size on that hull. A variant's
 fleet cost is the parent's (`points` is inherited); set `points` on that ship's `ship.json` to charge more. See docs/modding.md
 ("Foghorn sonic weapon").

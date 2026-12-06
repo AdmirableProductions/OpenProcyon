@@ -1290,7 +1290,7 @@ mod deviation_tests {
             velocity: Vec3::ZERO,
         };
         let contacts = [contact(1, Side(2), 50.0), contact(2, Side::Player, 120.0), contact(3, Side(1), 80.0)];
-        let mount = crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: std::f32::consts::TAU, gun: String::new(), bank: 0, parent: None };
+        let mount = crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: std::f32::consts::TAU, gun: String::new(), bank: 0, parent: None, label: String::new() };
         let pick = |me: Side| panic_target(&contacts, &Transform::IDENTITY, &mount, &gun(false), |s| table.hostile(me, s)).map(|t| t.entity.index_u32());
         assert_eq!(pick(Side(1)), Some(2), "the second human skips its ally and its own ship");
         assert_eq!(pick(Side::Player), Some(1), "the first human: the nearest of its foes");

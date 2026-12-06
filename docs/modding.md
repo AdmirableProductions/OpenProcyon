@@ -886,7 +886,7 @@ mount cannot be swapped in outfitting, so the file lists the ship classes that c
 option. The bundled mod does not edit the retail hulls: each carrier is a new ship that `extends` one (same model and geometry),
 with its own display name, so it shows on the fleet screen and a computer fleet can buy it. The turret is a procedural signal-red
 diaphone (a deck flange, a short riser, a quarter-torus elbow, a long cone widening to the bell, flange bands and a saddle under
-the barrel), not a retail mesh. The mount point in `ships` is the flange on the forecastle. A shot is a projectile packet of thin ring outlines
+the barrel), not a retail mesh. `ships.<id>.replaces_hardpoints` names the parent hardpoints the horn takes (`"Nova_Mortar"`, or `@mortar` for the forward-most Nova/Star mortar, `@forward` for the forward-most gun). Those mounts are removed from the variant only. One mount keeps that hardpoint's position, facing and arc; two sit at their midpoint facing forward. `pos`, when present, is an offset from that point. `scale` shrinks the diaphone onto the mount (the muzzle moves with it). A null value in an `extends` object drops that key, so a variant can also write `"guns": {"Nova_Mortar": null}`. A shot is a projectile packet of thin ring outlines
 (open centres), not a shell and not a cone that grows forever: four rings leave the bell staggered, and each ring's radius follows
 a swell that is 0 at the muzzle, peaks near mid-flight and closes again at max range (`sin` of π times the flight fraction).
 Low frequency (amber, larger `peak_radius`) knocks ships back and slows them (the energy-net factor); High frequency (cyan, tighter

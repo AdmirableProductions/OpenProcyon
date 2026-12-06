@@ -1942,7 +1942,9 @@ fn the_beams_of_an_abandoned_ship_stop() {
     let gun = beam_gun(true);
     assert!(gun.beam.is_some());
     let mut class = crate::fixed_tests::synthetic_class();
-    class.mounts = (0..2).map(|_| crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: std::f32::consts::TAU, gun: "Gun_Beam".into(), bank: 0, parent: None }).collect();
+    class.mounts = (0..2)
+        .map(|_| crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: std::f32::consts::TAU, gun: "Gun_Beam".into(), bank: 0, parent: None, label: String::new() })
+        .collect();
     let mut app = App::new();
     app.insert_resource(Time::<()>::default())
         .insert_resource(Library { classes: vec![class], guns: [("Gun_Beam".to_string(), gun)].into(), bullets: default(), names: default(), clips: default() })

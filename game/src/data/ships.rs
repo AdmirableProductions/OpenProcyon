@@ -508,6 +508,7 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
                 gun: g.gun.clone(),
                 bank: g.bank.as_deref().and_then(|b| b.trim_start_matches("Bank").parse().ok()).unwrap_or(0),
                 parent: g.parent_layer.as_deref().and_then(|l| j.sections.iter().position(|(_, s)| s.layer == l)),
+                label: label.clone(),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;

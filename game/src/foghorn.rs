@@ -259,10 +259,16 @@ impl HornShape {
 /// Where one listed ship carries the Foghorn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fit {
+    /// Added to the derived mount, ship frame (Bevy). Absent when the horn sits on the hardpoint itself.
     pub pos: Option<Vec3>,
     pub bank: Option<usize>,
     pub arc_deg: f32,
     pub layer: Option<String>,
+    /// Not retail: hardpoint ids this horn replaces. A bare name is that mount. `@mortar` is the forward-most
+    /// Nova or Star mortar. `@forward` is the forward-most gun not already chosen.
+    pub replaces: Vec<String>,
+    /// Uniform scale of the horn mesh and its muzzle. 1 is the authored diaphone.
+    pub scale: f32,
 }
 
 /// `data/foghorn.json`.
@@ -303,7 +309,8 @@ impl Foghorn {
             let pos = s["pos"].as_array().filter(|a| a.len() == 3).map(|a| crate::data::conv(num(&a[0], 0.0), num(&a[1], 0.0), num(&a[2], 0.0)));
             let bank = s["bank"].as_u64().map(|b| b as usize).filter(|b| *b < 80);
             let layer = s["layer"].as_str().or_else(|| s["parent_layer"].as_str()).map(str::to_string);
-            ships.insert(name.clone(), Fit { pos, bank, arc_deg: num(&s["arc_deg"], arc_deg).clamp(5.0, 180.0), layer });
+            let replaces = s["replaces_hardpoints"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+            ships.insert(name.clone(), Fit { pos, bank, arc_deg: num(&s["arc_deg"], arc_deg).clamp(5.0, 180.0), layer, replaces, scale: num(&s["scale"], 0.62).clamp(0.2, 2.5) });
         }
         Foghorn {
             reload: num(&v["reload"], 14.0).max(1.0),
@@ -338,15 +345,137 @@ impl Foghorn {
     }
 }
 
-/// Install the gun, the bullet and the listed bow mounts into a library loaded from the same overlay.
+/// Install the gun, the bullet and the listed mounts into a library loaded from the same overlay.
 pub fn install(root: &Path, guns: &mut HashMap<String, GunDef>, bullets: &mut HashMap<String, BulletDef>, classes: &mut [Class]) {
     let Some(fog) = Foghorn::load(root) else { return };
     bullets.insert(BULLET.into(), bullet_def(&fog));
     guns.insert(GUN.into(), gun_def(&fog));
-    for class in classes {
+    let parents: Vec<(String, Vec<HardpointSeat>)> = classes.iter().map(|c| (c.name.clone(), seats_of(&c.mounts))).collect();
+    for class in classes.iter_mut() {
         let Some(fit) = fog.of(class).cloned() else { continue };
-        attach(class, &fit, fog.arc_deg);
+        if fit.replaces.is_empty() {
+            attach_at(class, &fit, fog.arc_deg);
+            continue;
+        }
+        let Some(parent_id) = model_id(&class.glb) else {
+            warn!("foghorn: {} has no parent model to read hardpoints from", class.name);
+            continue;
+        };
+        let Some((_, mounts)) = parents.iter().find(|(name, _)| name == parent_id) else {
+            warn!("foghorn: {} replaces hardpoints of {parent_id}, which is not loaded", class.name);
+            continue;
+        };
+        if !take_hardpoints(class, mounts, &fit) {
+            warn!("foghorn: {} could not place a horn from {:?}", class.name, fit.replaces);
+        }
     }
+}
+
+/// Remove the resolved hardpoints from `class` and mount the horn there. `parent` is the hull the hardpoints were read from
+/// (the retail ship). Returns whether a horn was fitted.
+pub fn take_hardpoints(class: &mut Class, parent: &[HardpointSeat], fit: &Fit) -> bool {
+    let offset = fit.pos.unwrap_or(Vec3::ZERO);
+    let mut spec = fit.replaces.clone();
+    let mut placed = derive_mount(parent, &spec, offset, fit.arc_deg);
+    if placed.is_none() && spec.iter().any(|s| s == "@mortar") {
+        spec = vec!["@forward".into(), "@forward".into()];
+        placed = derive_mount(parent, &spec, offset, fit.arc_deg);
+        if placed.is_some() {
+            warn!("foghorn: {} has no Nova or Star mortar; the horn takes the two forward-most guns instead", class.name);
+        }
+    }
+    let Some(placed) = placed else { return false };
+    class.mounts.retain(|m| !placed.removed.iter().any(|label| label == &m.label));
+    let layer = fit.layer.as_ref().and_then(|layer| class.sections.iter().position(|s| &s.layer == layer));
+    info!("foghorn: {} replaces {:?} at {:?}", class.name, placed.removed, placed.pos);
+    class.mounts.push(Mount {
+        pos: placed.pos,
+        rot: placed.rot,
+        arc: placed.arc,
+        gun: GUN.into(),
+        bank: fit.bank.unwrap_or(placed.bank),
+        parent: layer.or(placed.parent),
+        label: "Foghorn".into(),
+    });
+    true
+}
+
+/// The ship folder a class's `model.glb` lives in (`ships/<id>/model.glb`).
+fn model_id(glb: &str) -> Option<&str> {
+    let rest = glb.strip_prefix("ships/")?;
+    let (id, file) = rest.split_once('/')?;
+    (file == "model.glb").then_some(id)
+}
+
+/// One parent hardpoint the horn may replace. `pos` is the ship frame (Bevy).
+#[derive(Clone, Debug)]
+pub struct HardpointSeat {
+    pub label: String,
+    pub gun: String,
+    pub pos: Vec3,
+    pub rot: Quat,
+    pub arc: f32,
+    pub bank: usize,
+    pub parent: Option<usize>,
+}
+
+/// Where the horn ends up, and which hardpoints it took.
+#[derive(Clone, Debug)]
+pub struct DerivedMount {
+    pub pos: Vec3,
+    pub rot: Quat,
+    pub arc: f32,
+    pub bank: usize,
+    pub parent: Option<usize>,
+    pub removed: Vec<String>,
+}
+
+fn is_mortar(gun: &str) -> bool {
+    matches!(crate::data::GunFamily::of(gun), crate::data::GunFamily::NovaMortar | crate::data::GunFamily::StarMortar)
+}
+
+/// Forward is −Z in the ship frame (game +Y).
+fn forward_most(seats: &[&HardpointSeat]) -> Option<usize> {
+    seats.iter().enumerate().min_by(|(_, a), (_, b)| a.pos.z.total_cmp(&b.pos.z)).map(|(i, _)| i)
+}
+
+/// Not retail: pick `spec` out of `seats` and build the horn mount. One seat keeps that mount's facing and arc.
+/// Two or more sit at their midpoint, facing forward (−Z), with `arc_deg`. `offset` is added in the ship frame.
+pub fn derive_mount(seats: &[HardpointSeat], spec: &[String], offset: Vec3, arc_deg: f32) -> Option<DerivedMount> {
+    let mut pool: Vec<&HardpointSeat> = seats.iter().collect();
+    let mut chosen: Vec<&HardpointSeat> = Vec::new();
+    for token in spec {
+        let index = if token == "@forward" {
+            forward_most(&pool)
+        } else if token == "@mortar" {
+            let mortars: Vec<&HardpointSeat> = pool.iter().copied().filter(|s| is_mortar(&s.gun)).collect();
+            forward_most(&mortars).and_then(|i| pool.iter().position(|s| s.label == mortars[i].label))
+        } else {
+            pool.iter().position(|s| s.label == token.as_str())
+        };
+        let index = index?;
+        chosen.push(pool.remove(index));
+    }
+    if chosen.is_empty() {
+        return None;
+    }
+    let removed = chosen.iter().map(|s| s.label.clone()).collect();
+    if chosen.len() == 1 {
+        let seat = chosen[0];
+        return Some(DerivedMount { pos: seat.pos + offset, rot: seat.rot, arc: seat.arc, bank: seat.bank, parent: seat.parent, removed });
+    }
+    let pos = chosen.iter().map(|s| s.pos).sum::<Vec3>() / chosen.len() as f32 + offset;
+    let parent = forward_most(&chosen).and_then(|i| chosen[i].parent);
+    let bank = chosen.iter().map(|s| s.bank).min().unwrap_or(0);
+    Some(DerivedMount { pos, rot: Quat::IDENTITY, arc: arc_deg.to_radians(), bank, parent, removed })
+}
+
+fn seats_of(mounts: &[Mount]) -> Vec<HardpointSeat> {
+    mounts
+        .iter()
+        .filter(|m| m.gun != GUN)
+        .map(|m| HardpointSeat { label: m.label.clone(), gun: m.gun.clone(), pos: m.pos, rot: m.rot, arc: m.arc, bank: m.bank, parent: m.parent })
+        .collect()
 }
 
 fn gun_def(fog: &Foghorn) -> GunDef {
@@ -413,7 +542,7 @@ fn bullet_def(fog: &Foghorn) -> BulletDef {
     }
 }
 
-fn attach(class: &mut Class, fit: &Fit, _default_arc: f32) {
+fn attach_at(class: &mut Class, fit: &Fit, _default_arc: f32) {
     if class.mounts.iter().any(|m| m.gun == GUN) {
         return;
     }
@@ -422,7 +551,7 @@ fn attach(class: &mut Class, fit: &Fit, _default_arc: f32) {
     let bank = fit.bank.filter(|b| *b < 80 && !used.contains(b)).or_else(|| BOW_BANKS.into_iter().find(|b| !used.contains(b))).unwrap_or(73);
     let parent =
         fit.layer.as_ref().and_then(|layer| class.sections.iter().position(|s| s.layer == *layer)).or_else(|| crate::collision::nearest_section(class, &Transform::IDENTITY, pos));
-    class.mounts.push(Mount { pos, rot: Quat::IDENTITY, arc: fit.arc_deg.to_radians(), gun: GUN.into(), bank, parent });
+    class.mounts.push(Mount { pos, rot: Quat::IDENTITY, arc: fit.arc_deg.to_radians(), gun: GUN.into(), bank, parent, label: "Foghorn".into() });
 }
 
 /// Whether this gun definition is the Foghorn (its shot is a wave, not a shell).
@@ -486,9 +615,11 @@ pub(crate) struct HornMeshes {
 struct HornFlare {
     age: f32,
 }
-/// The procedural horn mesh, a child of the gun's barrel so it pitches with it.
+/// The procedural horn mesh, a child of the gun's barrel so it pitches with it. `scale` is the ship's mount scale.
 #[derive(Component)]
-struct HornMesh;
+struct HornMesh {
+    scale: f32,
+}
 /// Marks a barrel that already has its horn child.
 #[derive(Component)]
 struct HornFitted;
@@ -1043,17 +1174,36 @@ fn paint_material(colour: Vec3) -> StandardMaterial {
     }
 }
 
-/// Hang the horn on each Foghorn barrel. A refit spawns a new barrel, so a barrel without the marker is dressed again.
-fn dress_horns(mut commands: Commands, meshes: Option<Res<HornMeshes>>, guns: Query<&GunStates>, fitted: Query<(), With<HornFitted>>) {
+/// Hang the horn on each Foghorn barrel and put the muzzle at the scaled bell. A refit spawns a new barrel, so a barrel
+/// without the marker is dressed again.
+fn dress_horns(
+    fog: Res<Foghorn>,
+    lib: Res<Library>,
+    mut commands: Commands,
+    meshes: Option<Res<HornMeshes>>,
+    ships: Query<(&Ship, &GunStates)>,
+    children: Query<&Children>,
+    fitted: Query<(), With<HornFitted>>,
+    mut parts: Query<&mut Transform, (With<crate::combat::GunPart>, Without<HornMesh>)>,
+) {
     let Some(meshes) = meshes else { return };
-    for states in &guns {
+    for (ship, states) in &ships {
+        let Some(class) = lib.classes.get(ship.class) else { continue };
+        let Some(fit) = fog.of(class) else { continue };
+        let mouth = fog.horn.mouth_local() * fit.scale;
         for (name, barrel) in states.barrels() {
             if name != GUN || fitted.get(barrel).is_ok() {
                 continue;
             }
             commands.entity(barrel).insert(HornFitted).with_children(|c| {
-                c.spawn((HornMesh, Mesh3d(meshes.horn.clone()), MeshMaterial3d(meshes.paint.clone()), Transform::default()));
+                c.spawn((HornMesh { scale: fit.scale }, Mesh3d(meshes.horn.clone()), MeshMaterial3d(meshes.paint.clone()), Transform::from_scale(Vec3::splat(fit.scale))));
             });
+            let Ok(kids) = children.get(barrel) else { continue };
+            for child in kids.iter() {
+                if let Ok(mut tf) = parts.get_mut(child) {
+                    tf.translation = mouth;
+                }
+            }
         }
     }
 }
@@ -1064,21 +1214,21 @@ fn tick_flare(
     mut commands: Commands,
     mut flares: Query<(Entity, &mut HornFlare, &GunStates)>,
     children: Query<&Children>,
-    mut horns: Query<&mut Transform, With<HornMesh>>,
+    mut horns: Query<(&HornMesh, &mut Transform)>,
 ) {
     let dt = time.delta_secs();
     for (e, mut flare, states) in &mut flares {
         flare.age += dt;
         let t = (flare.age / FLARE_SECS).clamp(0.0, 1.0);
-        let scale = 1.0 + fog.horn.flare * ops::sin(t * std::f32::consts::PI);
+        let pulse = 1.0 + fog.horn.flare * ops::sin(t * std::f32::consts::PI);
         for (name, barrel) in states.barrels() {
             if name != GUN {
                 continue;
             }
             let Ok(kids) = children.get(barrel) else { continue };
             for child in kids.iter() {
-                if let Ok(mut tf) = horns.get_mut(child) {
-                    tf.scale = Vec3::splat(scale);
+                if let Ok((horn, mut tf)) = horns.get_mut(child) {
+                    tf.scale = Vec3::splat(horn.scale * pulse);
                 }
             }
         }
@@ -1342,21 +1492,73 @@ mod tests {
         let mut same = heavy;
         apply_knock(&mut same, Vec3::NEG_Z, fog.low.knock);
         assert!((same.length() - drift.length()).abs() < 1e-4, "the shove is not divided by mass");
-        // Game axes: x starboard, y forward, z up. Each base is on the centreline, aft of the old stem mount, and higher.
-        let deck = [
-            ("Ship_Navy_ManOWar_Foghorn", 11.0, 4.4),
-            ("Ship_Navy_Frigate_Foghorn", 6.6, 3.4),
-            ("Ship_Pirate_Galleon_Foghorn", 8.8, 4.2),
-            ("Ship_Pirate_Barque_Foghorn", 7.0, 3.6),
-            ("Ship_Procyon_ManOWar_Foghorn", 9.0, 4.2),
-            ("Ship_Procyon_Frigate_Foghorn", 6.9, 3.2),
-        ];
-        for (name, y, z) in deck {
-            let p = fog.ships[name].pos.unwrap();
-            assert!(p.x.abs() < 1e-3, "{name} is on the centreline");
-            assert!(((-p.z) - y).abs() < 0.05 && (p.y - z).abs() < 0.05, "{name} sits at game ({y}, {z}), got bevy {p}");
-        }
         let mouth = crate::data::conv(0.0, fog.horn.mouth_forward(), fog.horn.barrel_height());
         assert!((fog.muzzles[0] - mouth).length() < 0.05, "the wave leaves the bell mouth");
+        for (name, spec) in [
+            ("Ship_Navy_ManOWar_Foghorn", vec!["@mortar".to_string()]),
+            ("Ship_Procyon_ManOWar_Foghorn", vec!["@mortar".to_string()]),
+            ("Ship_Navy_Frigate_Foghorn", vec!["@forward".to_string(), "@forward".to_string()]),
+            ("Ship_Procyon_Frigate_Foghorn", vec!["@forward".to_string(), "@forward".to_string()]),
+            ("Ship_Pirate_Barque_Foghorn", vec!["@forward".to_string(), "@forward".to_string()]),
+            ("Ship_Pirate_Galleon_Foghorn", vec!["@forward".to_string(), "@forward".to_string()]),
+        ] {
+            let fit = &fog.ships[name];
+            assert_eq!(fit.replaces, spec, "{name}");
+            assert!(fit.pos.is_none(), "{name} takes the hardpoint, not a hand-written deck point");
+            assert!(fit.scale < 1.0, "{name} is scaled down onto a gun mount");
+        }
+    }
+
+    fn seat(label: &str, gun: &str, y: f32, arc: f32, bank: usize) -> HardpointSeat {
+        HardpointSeat { label: label.into(), gun: gun.into(), pos: crate::data::conv(0.0, y, 2.0), rot: Quat::from_rotation_y(0.4), arc, bank, parent: Some(1) }
+    }
+
+    #[test]
+    fn a_mortar_hardpoint_becomes_the_horn_and_two_bow_guns_meet_in_the_middle() {
+        let mortar = seat("Nova_Mortar", "Gun_NovaMortar", 6.0, 1.2, 4);
+        let mut port = seat("Bow_Port", "Gun_CannonBall_Light", 9.0, 0.8, 2);
+        port.pos.x = -1.5;
+        let mut star = seat("Bow_Star", "Gun_CannonBall_Light", 9.2, 0.9, 3);
+        star.pos.x = 1.5;
+        let aft = seat("Stern", "Gun_CannonBall_Med", -4.0, 1.0, 8);
+        let seats = [mortar.clone(), port.clone(), star.clone(), aft];
+        let one = derive_mount(&seats, &["@mortar".into()], Vec3::ZERO, 50.0).unwrap();
+        assert_eq!(one.removed, vec!["Nova_Mortar".to_string()]);
+        assert_eq!(one.pos, mortar.pos);
+        assert_eq!(one.rot, mortar.rot);
+        assert_eq!(one.arc, mortar.arc);
+        assert_eq!(one.bank, 4);
+        let named = derive_mount(&seats, &["Nova_Mortar".into()], Vec3::Y, 50.0).unwrap();
+        assert_eq!(named.pos, mortar.pos + Vec3::Y);
+        let pair = derive_mount(&seats, &["@forward".into(), "@forward".into()], Vec3::ZERO, 50.0).unwrap();
+        assert_eq!(pair.removed, vec!["Bow_Star".to_string(), "Bow_Port".to_string()]);
+        assert!(pair.rot == Quat::IDENTITY, "a pair faces forward");
+        assert!((pair.arc - 50.0_f32.to_radians()).abs() < 1e-4);
+        assert_eq!(pair.bank, 2);
+        let mid = (port.pos + star.pos) * 0.5;
+        assert!((pair.pos - mid).length() < 1e-4, "{:?} vs {mid:?}", pair.pos);
+        assert!(derive_mount(&seats[1..], &["@mortar".into()], Vec3::ZERO, 50.0).is_none(), "no mortar, no mount");
+        let guns_left: Vec<&str> = seats.iter().filter(|s| !pair.removed.iter().any(|r| r == &s.label)).map(|s| s.label.as_str()).collect();
+        assert_eq!(guns_left, vec!["Nova_Mortar", "Stern"]);
+        let to_mount = |s: &HardpointSeat| Mount { pos: s.pos, rot: s.rot, arc: s.arc, gun: s.gun.clone(), bank: s.bank, parent: s.parent, label: s.label.clone() };
+        let parent_seats = seats.clone();
+        let mut manowar = crate::fixed_tests::synthetic_class();
+        manowar.name = "Ship_Navy_ManOWar_Foghorn".into();
+        manowar.mounts = parent_seats.iter().map(to_mount).collect();
+        let mortar_fit = Fit { pos: None, bank: None, arc_deg: 50.0, layer: None, replaces: vec!["@mortar".into()], scale: 0.75 };
+        assert!(take_hardpoints(&mut manowar, &parent_seats, &mortar_fit));
+        assert!(manowar.mounts.iter().all(|m| m.label != "Nova_Mortar"));
+        let horn = manowar.mounts.iter().find(|m| m.gun == GUN).unwrap();
+        assert_eq!(horn.pos, seats[0].pos);
+        assert_eq!(horn.rot, seats[0].rot);
+        let mut frigate = crate::fixed_tests::synthetic_class();
+        frigate.mounts = parent_seats.iter().map(to_mount).collect();
+        let pair_fit = Fit { pos: None, bank: None, arc_deg: 50.0, layer: None, replaces: vec!["@forward".into(), "@forward".into()], scale: 0.55 };
+        assert!(take_hardpoints(&mut frigate, &parent_seats, &pair_fit));
+        let labels: Vec<&str> = frigate.mounts.iter().map(|m| m.label.as_str()).collect();
+        assert!(!labels.contains(&"Bow_Port") && !labels.contains(&"Bow_Star"));
+        assert!(labels.contains(&"Nova_Mortar") && labels.contains(&"Foghorn"));
+        let horn = frigate.mounts.iter().find(|m| m.gun == GUN).unwrap();
+        assert!((horn.pos - mid).length() < 1e-4);
     }
 }

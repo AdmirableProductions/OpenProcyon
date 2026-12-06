@@ -103,57 +103,33 @@
   },
   "ships": {
     "Ship_Navy_ManOWar_Foghorn": {
-      "pos": [
-        0.0,
-        11.0,
-        4.4
-      ],
-      "bank": 73,
+      "replaces_hardpoints": ["@mortar"],
+      "scale": 0.75,
       "layer": "NavyManowarShip_Layer3"
     },
     "Ship_Navy_Frigate_Foghorn": {
-      "pos": [
-        0.0,
-        6.6,
-        3.4
-      ],
-      "bank": 73,
+      "replaces_hardpoints": ["@forward", "@forward"],
+      "scale": 0.55,
       "layer": "NavyFrigateShip_Layer6"
     },
     "Ship_Pirate_Galleon_Foghorn": {
-      "pos": [
-        0.0,
-        8.8,
-        4.2
-      ],
-      "bank": 73,
+      "replaces_hardpoints": ["@forward", "@forward"],
+      "scale": 0.68,
       "layer": "PirateGalleonShip_Layer4"
     },
     "Ship_Pirate_Barque_Foghorn": {
-      "pos": [
-        0.0,
-        6.5,
-        3.6
-      ],
-      "bank": 72,
+      "replaces_hardpoints": ["@forward", "@forward"],
+      "scale": 0.55,
       "layer": "PirateBarqueShip_Layer4"
     },
     "Ship_Procyon_ManOWar_Foghorn": {
-      "pos": [
-        0.0,
-        9.0,
-        4.2
-      ],
-      "bank": 73,
+      "replaces_hardpoints": ["@mortar"],
+      "scale": 0.72,
       "layer": "ProcyonManowarShip_Layer3"
     },
     "Ship_Procyon_Frigate_Foghorn": {
-      "pos": [
-        0.0,
-        6.9,
-        3.2
-      ],
-      "bank": 72,
+      "replaces_hardpoints": ["@forward", "@forward"],
+      "scale": 0.55,
       "layer": "ProcyonFrigateShip_Layer2"
     }
   }

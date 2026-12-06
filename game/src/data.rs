@@ -486,6 +486,8 @@ pub struct Mount {
     pub gun: String,
     pub bank: usize,           // weapon-panel slot (WOT `BankNN`; indexes WeaponBar_SlotOffset_From_TopLeft_NN)
     pub parent: Option<usize>, // damage section that carries this gun; destroyed section => gun disabled
+    /// The `guns` key (the hardpoint's name). The loader already had it; it is kept so a mod can name a mount.
+    pub label: String,
 }
 #[derive(Default)]
 pub struct Section {

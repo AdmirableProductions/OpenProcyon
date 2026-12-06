@@ -402,7 +402,8 @@ fn the_reel_takes_a_tenth_of_a_unit_per_0_033_s_tick() {
 fn order_world(harpoon: bool, foe: Side) -> (App, Entity, Entity) {
     let mut class = crate::fixed_tests::synthetic_class();
     if harpoon {
-        class.mounts = vec![crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: std::f32::consts::TAU, gun: "Gun_Harpoon".into(), bank: 0, parent: None }];
+        class.mounts =
+            vec![crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: std::f32::consts::TAU, gun: "Gun_Harpoon".into(), bank: 0, parent: None, label: String::new() }];
     }
     let mut app = App::new();
     app.add_message::<BoardMsg>()

@@ -160,7 +160,12 @@ pub fn merge(base: &mut Value, over: &Value) {
     match (base, over) {
         (Value::Object(b), Value::Object(o)) => {
             for (k, v) in o {
-                merge(b.entry(k.clone()).or_insert(Value::Null), v)
+                // Not retail: a null in an `extends` object drops that key (a gun mount a variant does not carry).
+                if v.is_null() {
+                    b.remove(k);
+                } else {
+                    merge(b.entry(k.clone()).or_insert(Value::Null), v);
+                }
             }
         }
         (b, o) => *b = o.clone(),
@@ -986,6 +991,15 @@ fn apply_file(name: &str, from: &Path, to: &Path, base: &Path, doc: Option<&Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_null_in_an_extends_object_drops_that_key() {
+        let mut base = serde_json::json!({"guns": {"Nova_Mortar": {"gun": "Gun_NovaMortar"}, "Bow_L": {"gun": "Gun_CannonBall_Light"}}, "points": 10});
+        merge(&mut base, &serde_json::json!({"guns": {"Nova_Mortar": null}, "points": 11}));
+        assert!(base["guns"].get("Nova_Mortar").is_none(), "the named mount is gone");
+        assert_eq!(base["guns"]["Bow_L"]["gun"], "Gun_CannonBall_Light");
+        assert_eq!(base["points"], 11);
+    }
 
     #[test]
     fn merge_rule_and_extends_parent_name_the_overlays_own_decisions() {

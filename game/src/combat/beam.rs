@@ -378,7 +378,7 @@ mod tests {
             "EffectiveRange_Range": 1, "LongRange_Range": 1, "MaximumRange_Range": 1, "EffectiveRange_AccuracyDeviation": 0,
             "LongRange_AccuracyDeviation": 0, "MaximumRange_AccuracyDeviation": 0,
             "visual": {"pivot": [0, 0, 0], "muzzles": [[0, 4, 0]]}}));
-        let mount = Mount { pos: Vec3::new(0.0, 1.0, -5.0), rot: Quat::IDENTITY, arc: 0.3, gun: "G".into(), bank: 0, parent: None };
+        let mount = Mount { pos: Vec3::new(0.0, 1.0, -5.0), rot: Quat::IDENTITY, arc: 0.3, gun: "G".into(), bank: 0, parent: None, label: String::new() };
         let (from, dir) = muzzle_ray(&Transform::default(), &mount, &gun, 0.0, 0.0);
         assert!(from.distance(Vec3::new(0.0, 1.0, -9.0)) < 1e-4, "{from}");
         assert!(dir.distance(Vec3::NEG_Z) < 1e-5);

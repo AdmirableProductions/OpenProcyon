@@ -203,7 +203,7 @@ fn a_synthetic_forward_ship_is_frontal_without_a_beam_primary_and_standoff_with_
         }
         crate::data::gun_def(&data)
     };
-    let mount = |gun: &str, bank: usize| crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: 0.5, gun: gun.into(), bank, parent: None };
+    let mount = |gun: &str, bank: usize| crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: 0.5, gun: gun.into(), bank, parent: None, label: String::new() };
     let mut class = crate::fixed_tests::synthetic_class();
     let health = Health { sections: vec![], core: 100.0, destroyed: false };
     let routine = |lib: &Library, class: &crate::combat::Class| plan(lib, class, &health, None).map(|p| p.0);

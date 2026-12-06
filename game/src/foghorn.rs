@@ -33,6 +33,8 @@ const RING_INNER: f32 = 0.97;
 const PULSE_SECS: f32 = 0.2;
 /// How long the horn's scale kick lasts after a shot.
 const FLARE_SECS: f32 = 0.22;
+/// Placement lines from `install`, printed once Startup has a logger.
+static PLACED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 fn num(v: &Value, default: f32) -> f32 {
     v.as_f64().map_or(default, |x| x as f32)
@@ -265,8 +267,11 @@ pub struct Fit {
     pub arc_deg: f32,
     pub layer: Option<String>,
     /// Not retail: hardpoint ids this horn replaces. A bare name is that mount. `@mortar` is the forward-most
-    /// Nova or Star mortar. `@forward` is the forward-most gun not already chosen.
+    /// Nova or Star mortar. `@forward` is the forward-most remaining gun. `@forward_pair` is the forward-most
+    /// port/starboard pair of one gun type. Ties break by height (higher deck), then by name.
     pub replaces: Vec<String>,
+    /// Labels containing any of these (case-insensitive) are not chosen. `2Deck` drops the lower gundeck.
+    pub exclude: Vec<String>,
     /// Uniform scale of the horn mesh and its muzzle. 1 is the authored diaphone.
     pub scale: f32,
 }
@@ -310,7 +315,11 @@ impl Foghorn {
             let bank = s["bank"].as_u64().map(|b| b as usize).filter(|b| *b < 80);
             let layer = s["layer"].as_str().or_else(|| s["parent_layer"].as_str()).map(str::to_string);
             let replaces = s["replaces_hardpoints"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
-            ships.insert(name.clone(), Fit { pos, bank, arc_deg: num(&s["arc_deg"], arc_deg).clamp(5.0, 180.0), layer, replaces, scale: num(&s["scale"], 0.62).clamp(0.2, 2.5) });
+            let exclude = s["exclude_hardpoints"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+            ships.insert(
+                name.clone(),
+                Fit { pos, bank, arc_deg: num(&s["arc_deg"], arc_deg).clamp(5.0, 180.0), layer, replaces, exclude, scale: num(&s["scale"], 0.62).clamp(0.2, 2.5) },
+            );
         }
         Foghorn {
             reload: num(&v["reload"], 14.0).max(1.0),
@@ -358,15 +367,15 @@ pub fn install(root: &Path, guns: &mut HashMap<String, GunDef>, bullets: &mut Ha
             continue;
         }
         let Some(parent_id) = model_id(&class.glb) else {
-            warn!("foghorn: {} has no parent model to read hardpoints from", class.name);
+            remember(format!("foghorn: {} has no parent model to read hardpoints from", class.name));
             continue;
         };
         let Some((_, mounts)) = parents.iter().find(|(name, _)| name == parent_id) else {
-            warn!("foghorn: {} replaces hardpoints of {parent_id}, which is not loaded", class.name);
+            remember(format!("foghorn: {} replaces hardpoints of {parent_id}, which is not loaded", class.name));
             continue;
         };
         if !take_hardpoints(class, mounts, &fit) {
-            warn!("foghorn: {} could not place a horn from {:?}", class.name, fit.replaces);
+            remember(format!("foghorn: {} could not place a horn from {:?}", class.name, fit.replaces));
         }
     }
 }
@@ -376,18 +385,19 @@ pub fn install(root: &Path, guns: &mut HashMap<String, GunDef>, bullets: &mut Ha
 pub fn take_hardpoints(class: &mut Class, parent: &[HardpointSeat], fit: &Fit) -> bool {
     let offset = fit.pos.unwrap_or(Vec3::ZERO);
     let mut spec = fit.replaces.clone();
-    let mut placed = derive_mount(parent, &spec, offset, fit.arc_deg);
+    let mut placed = derive_mount(parent, &spec, &fit.exclude, offset, fit.arc_deg);
     if placed.is_none() && spec.iter().any(|s| s == "@mortar") {
         spec = vec!["@forward".into(), "@forward".into()];
-        placed = derive_mount(parent, &spec, offset, fit.arc_deg);
+        placed = derive_mount(parent, &spec, &fit.exclude, offset, fit.arc_deg);
         if placed.is_some() {
-            warn!("foghorn: {} has no Nova or Star mortar; the horn takes the two forward-most guns instead", class.name);
+            remember(format!("foghorn: {} has no Nova or Star mortar; the horn takes the two forward-most guns instead", class.name));
         }
     }
     let Some(placed) = placed else { return false };
     class.mounts.retain(|m| !placed.removed.iter().any(|label| label == &m.label));
     let layer = fit.layer.as_ref().and_then(|layer| class.sections.iter().position(|s| &s.layer == layer));
-    info!("foghorn: {} replaces {:?} at {:?}", class.name, placed.removed, placed.pos);
+    // Library load runs before the log plugin exists, so the line is kept and printed from `log_placements`.
+    remember(format!("foghorn: {} replaces {:?} at {:?}", class.name, placed.removed, placed.pos));
     class.mounts.push(Mount {
         pos: placed.pos,
         rot: placed.rot,
@@ -434,21 +444,67 @@ fn is_mortar(gun: &str) -> bool {
     matches!(crate::data::GunFamily::of(gun), crate::data::GunFamily::NovaMortar | crate::data::GunFamily::StarMortar)
 }
 
-/// Forward is −Z in the ship frame (game +Y).
+fn kept<'a>(seats: &[&'a HardpointSeat], exclude: &[String]) -> Vec<&'a HardpointSeat> {
+    seats.iter().copied().filter(|s| !exclude.iter().any(|e| s.label.to_ascii_lowercase().contains(&e.to_ascii_lowercase()))).collect()
+}
+
+/// Forward is −Z (game +Y). A tie takes the higher deck (larger Y), then the name, so the choice does not follow load order.
 fn forward_most(seats: &[&HardpointSeat]) -> Option<usize> {
-    seats.iter().enumerate().min_by(|(_, a), (_, b)| a.pos.z.total_cmp(&b.pos.z)).map(|(i, _)| i)
+    seats.iter().enumerate().min_by(|(_, a), (_, b)| a.pos.z.total_cmp(&b.pos.z).then_with(|| b.pos.y.total_cmp(&a.pos.y)).then_with(|| a.label.cmp(&b.label))).map(|(i, _)| i)
+}
+
+/// A port/starboard pair: one gun type, opposite sides, the same station and deck.
+fn mirrored(a: &HardpointSeat, b: &HardpointSeat) -> bool {
+    if a.gun != b.gun || a.pos.x * b.pos.x >= 0.0 {
+        return false;
+    }
+    (a.pos.x.abs() - b.pos.x.abs()).abs() <= 0.75 && (a.pos.z - b.pos.z).abs() <= 1.5 && (a.pos.y - b.pos.y).abs() <= 1.5
+}
+
+fn best_pair<'a>(pool: &[&'a HardpointSeat], exclude: &[String]) -> Option<(&'a HardpointSeat, &'a HardpointSeat)> {
+    let seats = kept(pool, exclude);
+    let mut best: Option<(&HardpointSeat, &HardpointSeat)> = None;
+    for i in 0..seats.len() {
+        for j in (i + 1)..seats.len() {
+            if !mirrored(seats[i], seats[j]) {
+                continue;
+            }
+            let (star, port) = if seats[i].pos.x > seats[j].pos.x { (seats[i], seats[j]) } else { (seats[j], seats[i]) };
+            let better = best.is_none_or(|(a, b)| {
+                let z = star.pos.z.min(port.pos.z);
+                let y = star.pos.y.max(port.pos.y);
+                let old_z = a.pos.z.min(b.pos.z);
+                let old_y = a.pos.y.max(b.pos.y);
+                z.total_cmp(&old_z).then_with(|| old_y.total_cmp(&y)).then_with(|| star.label.cmp(&a.label)).is_lt()
+            });
+            if better {
+                best = Some((star, port));
+            }
+        }
+    }
+    best
 }
 
 /// Not retail: pick `spec` out of `seats` and build the horn mount. One seat keeps that mount's facing and arc.
 /// Two or more sit at their midpoint, facing forward (−Z), with `arc_deg`. `offset` is added in the ship frame.
-pub fn derive_mount(seats: &[HardpointSeat], spec: &[String], offset: Vec3, arc_deg: f32) -> Option<DerivedMount> {
+/// `exclude` drops labels that contain one of its strings (`2Deck`).
+pub fn derive_mount(seats: &[HardpointSeat], spec: &[String], exclude: &[String], offset: Vec3, arc_deg: f32) -> Option<DerivedMount> {
     let mut pool: Vec<&HardpointSeat> = seats.iter().collect();
     let mut chosen: Vec<&HardpointSeat> = Vec::new();
     for token in spec {
+        if token == "@forward_pair" {
+            let (star, port) = best_pair(&pool, exclude)?;
+            let star_at = pool.iter().position(|s| s.label == star.label)?;
+            chosen.push(pool.remove(star_at));
+            let port_at = pool.iter().position(|s| s.label == port.label)?;
+            chosen.push(pool.remove(port_at));
+            continue;
+        }
+        let open = kept(&pool, exclude);
         let index = if token == "@forward" {
-            forward_most(&pool)
+            forward_most(&open).and_then(|i| pool.iter().position(|s| s.label == open[i].label))
         } else if token == "@mortar" {
-            let mortars: Vec<&HardpointSeat> = pool.iter().copied().filter(|s| is_mortar(&s.gun)).collect();
+            let mortars: Vec<&HardpointSeat> = open.iter().copied().filter(|s| is_mortar(&s.gun)).collect();
             forward_most(&mortars).and_then(|i| pool.iter().position(|s| s.label == mortars[i].label))
         } else {
             pool.iter().position(|s| s.label == token.as_str())
@@ -468,6 +524,20 @@ pub fn derive_mount(seats: &[HardpointSeat], spec: &[String], offset: Vec3, arc_
     let parent = forward_most(&chosen).and_then(|i| chosen[i].parent);
     let bank = chosen.iter().map(|s| s.bank).min().unwrap_or(0);
     Some(DerivedMount { pos, rot: Quat::IDENTITY, arc: arc_deg.to_radians(), bank, parent, removed })
+}
+
+fn remember(line: String) {
+    if let Ok(mut lines) = PLACED.lock() {
+        lines.push(line);
+    }
+}
+
+/// Printed from Startup, after the log plugin exists. `install` runs while the library loads, which is earlier.
+fn log_placements() {
+    let Ok(mut lines) = PLACED.lock() else { return };
+    for line in lines.drain(..) {
+        info!("{line}");
+    }
 }
 
 fn seats_of(mounts: &[Mount]) -> Vec<HardpointSeat> {
@@ -1241,7 +1311,7 @@ fn tick_flare(
 pub fn plugin(app: &mut App) {
     if let Some(fog) = Foghorn::load(crate::assets_dir()) {
         app.insert_resource(fog);
-        app.add_systems(Startup, setup_meshes);
+        app.add_systems(Startup, (log_placements, setup_meshes));
         app.add_systems(
             FixedUpdate,
             (ensure_mode, ai_mode, tick_stun, dress_waves, dress_horns, tick_flare, tick_waves, scale_spawned_fx)
@@ -1368,6 +1438,7 @@ mod tests {
         initialize_system(&mut world, dress_horns);
         initialize_system(&mut world, tick_flare);
         initialize_system(&mut world, tick_waves);
+        initialize_system(&mut world, log_placements);
         initialize_system(&mut world, setup_meshes);
         initialize_system(&mut world, scale_spawned_fx);
     }
@@ -1498,15 +1569,49 @@ mod tests {
             ("Ship_Navy_ManOWar_Foghorn", vec!["@mortar".to_string()]),
             ("Ship_Procyon_ManOWar_Foghorn", vec!["@mortar".to_string()]),
             ("Ship_Navy_Frigate_Foghorn", vec!["@forward".to_string(), "@forward".to_string()]),
-            ("Ship_Procyon_Frigate_Foghorn", vec!["@forward".to_string(), "@forward".to_string()]),
-            ("Ship_Pirate_Barque_Foghorn", vec!["@forward".to_string(), "@forward".to_string()]),
-            ("Ship_Pirate_Galleon_Foghorn", vec!["@forward".to_string(), "@forward".to_string()]),
+            ("Ship_Procyon_Frigate_Foghorn", vec!["Port_Medmount1".to_string(), "Starboard_Medmount1".to_string()]),
+            ("Ship_Pirate_Barque_Foghorn", vec!["Port_Medmount1".to_string(), "Starboard_Medmount1".to_string()]),
+            ("Ship_Pirate_Galleon_Foghorn", vec!["@forward_pair".to_string()]),
         ] {
             let fit = &fog.ships[name];
             assert_eq!(fit.replaces, spec, "{name}");
             assert!(fit.pos.is_none(), "{name} takes the hardpoint, not a hand-written deck point");
             assert!(fit.scale < 1.0, "{name} is scaled down onto a gun mount");
         }
+        assert_eq!(fog.ships["Ship_Pirate_Galleon_Foghorn"].exclude, vec!["2Deck".to_string()]);
+    }
+
+    fn placed(label: &str, gun: &str, x: f32, forward: f32, up: f32) -> HardpointSeat {
+        let mut seat = seat(label, gun, forward, 0.8, 1);
+        seat.pos = crate::data::conv(x, forward, up);
+        seat
+    }
+
+    #[test]
+    fn a_forward_pair_skips_the_lower_deck_and_a_tied_centreline_gun() {
+        let lower_port = placed("Port_Gattling2Deck", "Gun_Gattling_Light", -1.2, 12.0, 1.0);
+        let lower_star = placed("Star_Gattling2Deck", "Gun_Gattling_Light", 1.2, 12.0, 1.0);
+        let top_port = placed("Port_Heavy", "Gun_CannonBall_Heavy", -1.4, 9.5, 3.6);
+        let top_star = placed("Star_Heavy", "Gun_CannonBall_Heavy", 1.4, 9.5, 3.6);
+        let seats = [lower_port, lower_star, top_port.clone(), top_star.clone()];
+        let low = derive_mount(&seats, &["@forward_pair".into()], &[], Vec3::ZERO, 50.0).unwrap();
+        assert_eq!(low.removed, vec!["Star_Gattling2Deck".to_string(), "Port_Gattling2Deck".to_string()]);
+        let top = derive_mount(&seats, &["@forward_pair".into()], &["2Deck".into()], Vec3::ZERO, 50.0).unwrap();
+        assert_eq!(top.removed, vec!["Star_Heavy".to_string(), "Port_Heavy".to_string()]);
+        let mid = (top_port.pos + top_star.pos) * 0.5;
+        assert!((top.pos - mid).length() < 1e-4);
+        // Same forward station: the centreline gun must not steal one side of the pair.
+        let centre = placed("Forward_Medmount", "Gun_CannonBall_Med", 0.0, 8.0, 3.0);
+        let port = placed("Port_Medmount1", "Gun_CannonBall_Med", -1.3, 8.0, 3.0);
+        let star = placed("Starboard_Medmount1", "Gun_CannonBall_Med", 1.3, 8.0, 3.0);
+        let barque = [centre, port.clone(), star.clone()];
+        let sided = derive_mount(&barque, &["@forward".into(), "@forward".into()], &[], Vec3::ZERO, 50.0).unwrap();
+        assert_eq!(sided.removed[0], "Forward_Medmount");
+        let pair = derive_mount(&barque, &["@forward_pair".into()], &[], Vec3::ZERO, 50.0).unwrap();
+        assert_eq!(pair.removed, vec!["Starboard_Medmount1".to_string(), "Port_Medmount1".to_string()]);
+        let named = derive_mount(&barque, &["Port_Medmount1".into(), "Starboard_Medmount1".into()], &[], Vec3::ZERO, 50.0).unwrap();
+        assert_eq!(named.removed, vec!["Port_Medmount1".to_string(), "Starboard_Medmount1".to_string()]);
+        assert!((named.pos - (port.pos + star.pos) * 0.5).length() < 1e-4);
     }
 
     fn seat(label: &str, gun: &str, y: f32, arc: f32, bank: usize) -> HardpointSeat {
@@ -1522,22 +1627,22 @@ mod tests {
         star.pos.x = 1.5;
         let aft = seat("Stern", "Gun_CannonBall_Med", -4.0, 1.0, 8);
         let seats = [mortar.clone(), port.clone(), star.clone(), aft];
-        let one = derive_mount(&seats, &["@mortar".into()], Vec3::ZERO, 50.0).unwrap();
+        let one = derive_mount(&seats, &["@mortar".into()], &[], Vec3::ZERO, 50.0).unwrap();
         assert_eq!(one.removed, vec!["Nova_Mortar".to_string()]);
         assert_eq!(one.pos, mortar.pos);
         assert_eq!(one.rot, mortar.rot);
         assert_eq!(one.arc, mortar.arc);
         assert_eq!(one.bank, 4);
-        let named = derive_mount(&seats, &["Nova_Mortar".into()], Vec3::Y, 50.0).unwrap();
+        let named = derive_mount(&seats, &["Nova_Mortar".into()], &[], Vec3::Y, 50.0).unwrap();
         assert_eq!(named.pos, mortar.pos + Vec3::Y);
-        let pair = derive_mount(&seats, &["@forward".into(), "@forward".into()], Vec3::ZERO, 50.0).unwrap();
+        let pair = derive_mount(&seats, &["@forward".into(), "@forward".into()], &[], Vec3::ZERO, 50.0).unwrap();
         assert_eq!(pair.removed, vec!["Bow_Star".to_string(), "Bow_Port".to_string()]);
         assert!(pair.rot == Quat::IDENTITY, "a pair faces forward");
         assert!((pair.arc - 50.0_f32.to_radians()).abs() < 1e-4);
         assert_eq!(pair.bank, 2);
         let mid = (port.pos + star.pos) * 0.5;
         assert!((pair.pos - mid).length() < 1e-4, "{:?} vs {mid:?}", pair.pos);
-        assert!(derive_mount(&seats[1..], &["@mortar".into()], Vec3::ZERO, 50.0).is_none(), "no mortar, no mount");
+        assert!(derive_mount(&seats[1..], &["@mortar".into()], &[], Vec3::ZERO, 50.0).is_none(), "no mortar, no mount");
         let guns_left: Vec<&str> = seats.iter().filter(|s| !pair.removed.iter().any(|r| r == &s.label)).map(|s| s.label.as_str()).collect();
         assert_eq!(guns_left, vec!["Nova_Mortar", "Stern"]);
         let to_mount = |s: &HardpointSeat| Mount { pos: s.pos, rot: s.rot, arc: s.arc, gun: s.gun.clone(), bank: s.bank, parent: s.parent, label: s.label.clone() };
@@ -1545,7 +1650,7 @@ mod tests {
         let mut manowar = crate::fixed_tests::synthetic_class();
         manowar.name = "Ship_Navy_ManOWar_Foghorn".into();
         manowar.mounts = parent_seats.iter().map(to_mount).collect();
-        let mortar_fit = Fit { pos: None, bank: None, arc_deg: 50.0, layer: None, replaces: vec!["@mortar".into()], scale: 0.75 };
+        let mortar_fit = Fit { pos: None, bank: None, arc_deg: 50.0, layer: None, replaces: vec!["@mortar".into()], exclude: vec![], scale: 0.75 };
         assert!(take_hardpoints(&mut manowar, &parent_seats, &mortar_fit));
         assert!(manowar.mounts.iter().all(|m| m.label != "Nova_Mortar"));
         let horn = manowar.mounts.iter().find(|m| m.gun == GUN).unwrap();
@@ -1553,7 +1658,7 @@ mod tests {
         assert_eq!(horn.rot, seats[0].rot);
         let mut frigate = crate::fixed_tests::synthetic_class();
         frigate.mounts = parent_seats.iter().map(to_mount).collect();
-        let pair_fit = Fit { pos: None, bank: None, arc_deg: 50.0, layer: None, replaces: vec!["@forward".into(), "@forward".into()], scale: 0.55 };
+        let pair_fit = Fit { pos: None, bank: None, arc_deg: 50.0, layer: None, replaces: vec!["@forward".into(), "@forward".into()], exclude: vec![], scale: 0.55 };
         assert!(take_hardpoints(&mut frigate, &parent_seats, &pair_fit));
         let labels: Vec<&str> = frigate.mounts.iter().map(|m| m.label.as_str()).collect();
         assert!(!labels.contains(&"Bow_Port") && !labels.contains(&"Bow_Star"));

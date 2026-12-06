@@ -113,12 +113,13 @@
       "layer": "NavyFrigateShip_Layer6"
     },
     "Ship_Pirate_Galleon_Foghorn": {
-      "replaces_hardpoints": ["@forward", "@forward"],
+      "replaces_hardpoints": ["@forward_pair"],
+      "exclude_hardpoints": ["2Deck"],
       "scale": 0.68,
       "layer": "PirateGalleonShip_Layer4"
     },
     "Ship_Pirate_Barque_Foghorn": {
-      "replaces_hardpoints": ["@forward", "@forward"],
+      "replaces_hardpoints": ["Port_Medmount1", "Starboard_Medmount1"],
       "scale": 0.55,
       "layer": "PirateBarqueShip_Layer4"
     },
@@ -128,7 +129,7 @@
       "layer": "ProcyonManowarShip_Layer3"
     },
     "Ship_Procyon_Frigate_Foghorn": {
-      "replaces_hardpoints": ["@forward", "@forward"],
+      "replaces_hardpoints": ["Port_Medmount1", "Starboard_Medmount1"],
       "scale": 0.55,
       "layer": "ProcyonFrigateShip_Layer2"
     }

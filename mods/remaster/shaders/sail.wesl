@@ -29,6 +29,8 @@ struct SailGlow {
     // Not retail. x: line width in cell units (0 = no energy line). y: cells from one crest to the next (0 = 5 below).
     // z: the profile's `furl`. w: 1 when the energy line replaces the bolts.
     energy: vec4<f32>,
+    // Not retail. x: `motion` (a share of the sail's size; the vertex stage reads it). y: `motion_speed`. zw unused.
+    ripple: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> glow: SailGlow;
@@ -82,7 +84,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let edge_aa = max(fwidth(h.z), 1e-4);
         let edge = select(0.0, 1.0 - smoothstep(width, width + edge_aa, h.z), width > 0.0);
         let peak = glow.energy.z;
-        let gathered = select(0.0, clamp(state.w / peak, 0.0, 1.0), peak > 1e-4);
+        var gathered = 0.0;
+        if (peak > 1e-4) {
+            gathered = clamp(state.w / peak, 0.0, 1.0);
+        }
         let open = mix(1.0, 0.05, gathered);
         let added = edge * envelope * strength * open;
         out.color = vec4<f32>(out.color.rgb + glow.color.rgb * added * out.color.a, out.color.a);

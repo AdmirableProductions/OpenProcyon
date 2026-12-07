@@ -23,6 +23,7 @@ fn sail_rules_match_by_name_and_take_shader_numbers_either_way() {
     assert!(s.is_plain(&name("sails pirate orange.tga")) && !s.is_plain(&name("sail.tga")));
     assert_eq!(s.params.x, 0.04);
     assert_eq!((s.glow_strength, s.glow_vary, s.line_width, s.crest), (0.0, 0.0, 0.0, 0.0), "the energy line stays off");
+    assert_eq!((s.motion, s.motion_speed), (0.0, 0.0), "the ripple stays off");
     assert!(s.colors.is_empty() && !s.energy_on());
     let own = parse(&serde_json::json!({"match": ["canvas"], "params": [1, 2, 3]})).unwrap();
     assert!(own.matches(&name("Canvas_01")) && !own.matches(&name("sail.tga")));
@@ -61,6 +62,66 @@ fn energy_colour_follows_the_race_and_each_sail_varies_on_its_own() {
     assert_ne!(glow_strength_for(&s, 3), glow_strength_for(&s, 4));
     let capped = parse(&serde_json::json!({"glow_strength": 9.0, "glow_vary": 4.0, "line_width": 1.0, "wave": 80.0, "params": [0]})).unwrap();
     assert_eq!((capped.glow_strength, capped.glow_vary, capped.line_width, capped.crest), (2.0, 1.0, 0.2, 64.0));
+}
+
+#[test]
+fn the_ripple_only_lifts_outward_and_is_gone_once_the_sail_is_furled() {
+    let capped = parse(&serde_json::json!({"motion": 1.0, "motion_speed": 40.0})).unwrap();
+    assert_eq!((capped.motion, capped.motion_speed), (0.15, 12.0));
+    let s = parse(&serde_json::json!({"motion": 0.015, "motion_speed": 1.4})).unwrap();
+    assert_eq!((s.motion, s.motion_speed), (0.015, 1.4));
+    assert!(!s.energy_on(), "the ripple does not turn the energy line on");
+    assert_eq!(ripple_lift(Vec3::ZERO, 10.0, -std::f32::consts::FRAC_PI_2, 0.0, 1.4), 0.0, "a trough adds nothing");
+    assert_eq!(ripple_lift(Vec3::ZERO, 10.0, std::f32::consts::FRAC_PI_2, 0.0, 1.4), 1.0, "a crest is the full lift");
+    assert!((0.0..=1.0).contains(&ripple_lift(Vec3::new(3.0, 4.0, 0.0), 12.0, 1.2, 0.7, 1.4)));
+    assert_eq!(ripple_open(0.0, 0.9), 1.0);
+    assert!((ripple_open(0.45, 0.9) - 0.5).abs() < 1e-6);
+    assert_eq!(ripple_open(0.9, 0.9), 0.0, "fully furled, the ripple is gone");
+    assert_eq!(ripple_open(0.0, 0.0), 1.0, "a sail that never furls keeps it");
+
+    let (_, b) = cut(&quad(10.0, 10.0), None, &[]).unwrap();
+    let n = b.normal[b.pin.iter().position(|p| *p > 0.5).unwrap()].normalize();
+    let quiet = parse(&serde_json::json!({"billow": 0.04, "furl": 0.9})).unwrap();
+    let explicit = parse(&serde_json::json!({"billow": 0.04, "furl": 0.9, "motion": 0.0})).unwrap();
+    let (a0, a0b) = (fold_bounds(&b, &quiet), fold_bounds(&b, &explicit));
+    assert_eq!((a0.min(), a0.max()), (a0b.min(), a0b.max()), "motion 0 does not move the bounds");
+    let moving = parse(&serde_json::json!({"billow": 0.04, "furl": 0.9, "motion": 0.02})).unwrap();
+    let a1 = fold_bounds(&b, &moving);
+    // the outward support is the corner furthest along the billow; the other side does not move
+    let support = |min: Vec3, max: Vec3, sign: f32| {
+        n.dot(Vec3::new(if n.x * sign >= 0.0 { max.x } else { min.x }, if n.y * sign >= 0.0 { max.y } else { min.y }, if n.z * sign >= 0.0 { max.z } else { min.z }))
+    };
+    let (min0, max0) = (Vec3::from(a0.min()), Vec3::from(a0.max()));
+    let (min1, max1) = (Vec3::from(a1.min()), Vec3::from(a1.max()));
+    assert!((support(min1, max1, 1.0) - support(min0, max0, 1.0) - 0.02 * b.size).abs() < 1e-3, "the outward side grows by motion times size");
+    assert!((support(min1, max1, -1.0) - support(min0, max0, -1.0)).abs() < 1e-3, "the inward side stays");
+}
+
+#[test]
+fn a_ripple_cuts_the_sail_even_when_it_does_not_belly_or_furl() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Mesh>()
+        .init_asset::<StandardMaterial>()
+        .init_asset::<SailMaterial>()
+        .init_asset::<ShaderBuffer>()
+        .insert_resource(Look::parse(&serde_json::json!({"sails": {"motion": 0.015, "motion_speed": 1.4}})))
+        .add_systems(Startup, make_state)
+        .add_systems(Update, sails);
+    let w = app.world_mut();
+    let cloth = w.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+    let mesh = w.resource_mut::<Assets<Mesh>>().add(quad(10.0, 8.0));
+    let e = w.spawn((Mesh3d(mesh), MeshMaterial3d(cloth), GltfMaterialName("Sail.tga".into()))).id();
+    w.spawn(Transform::default()).add_child(e);
+    app.update();
+    let w = app.world();
+    let mesh = w.get::<Mesh3d>(e).unwrap().0.clone();
+    let verts = w.resource::<Assets<Mesh>>().get(&mesh).unwrap().count_vertices();
+    assert!(verts > 4, "motion needs the cut cloth, or the ripple has nothing to lift");
+    let id = w.get::<MeshMaterial3d<SailMaterial>>(e).unwrap().0.id();
+    let u = w.resource::<Assets<SailMaterial>>().get(id).unwrap().extension.u;
+    assert_eq!(u.ripple, Vec4::new(0.015, 1.4, 0.0, 0.0));
+    assert_eq!(u.energy.w, 0.0, "the bolts stay; only the ripple was asked for");
 }
 
 #[test]
@@ -560,6 +621,9 @@ fn both_layers_of_a_sail_belly_and_fold_as_one() {
                     let (q, ql) = (shaped(&b, &d, i, amp, furl), shaped(&b, &d, l, amp, furl));
                     assert!(q.distance(ql) < 1e-5, "billow {amp}, furl {furl}: the layers part, {q} vs {ql}");
                 }
+                // the ripple rides the shared billow direction, so the two layers take the same lift
+                let lift = |k: usize| d[k][4].truncate() * d[k][0].x * ripple_lift(b.rest[k], b.size, 0.4, 1.7, 1.4);
+                assert!(lift(i).distance(lift(l)) < 1e-5, "the ripple opens the seam");
             }
             // each part's mesh gets its own vertices' rows
             for (k, part) in b.parts.iter().enumerate() {
@@ -674,6 +738,7 @@ fn sails_of_one_texture_share_a_material_and_differ_only_by_their_row() {
     let id = mat(a);
     let styled = w.resource::<Assets<SailMaterial>>().get(id).unwrap();
     assert_eq!(styled.extension.u.energy, Vec4::new(0.0, 0.0, 0.9, 0.0), "the line is off; furl is stored and unread");
+    assert_eq!(styled.extension.u.ripple, Vec4::ZERO, "no ripple unless the profile asks");
     let (ta, tb) = (w.get::<MeshTag>(a).unwrap().value, w.get::<MeshTag>(b).unwrap().value);
     assert_ne!(ta, tb, "each its own row");
     let rows = w.resource::<Assets<ShaderBuffer>>().get(&INFO).and_then(|t| t.cast_slice::<Vec4>()).expect("the shared table").to_vec();

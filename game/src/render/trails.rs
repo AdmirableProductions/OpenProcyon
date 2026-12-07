@@ -192,6 +192,8 @@ struct Plume {
     thrust: f32,
     clock: f32,
     seed: f32,
+    /// `PROCYON_PLUME=1` logs this cone's drawn scale each frame. One plume only.
+    log_scale: bool,
     /// The thrust its material was last given: the shader's clock is the frame data's, so the material is only written when the
     /// thrust has moved by more than `THRUST_STEP` (never at a steady speed).
     shown: f32,
@@ -274,8 +276,10 @@ fn plumes(
     mut materials: ResMut<Assets<PlumeMaterial>>,
     mut mesh: Local<Option<Handle<Mesh>>>,
     mut no_length: Local<HashSet<String>>,
+    mut trace: Local<bool>,
 ) {
     let (Some(e), Some(lib)) = (&look.engines, lib) else { return };
+    let debug = std::env::var_os("PROCYON_PLUME").is_some();
     for (engine, exhaust, parent, local) in &new {
         let Ok(ship) = ships.get(parent.parent()) else { continue };
         if !exhaust.effect().contains(e.effects.as_str()) {
@@ -284,9 +288,10 @@ fn plumes(
         let class = &lib.classes[ship.class];
         let edge = e.colors.get(&class.race).copied().unwrap_or(e.default);
         let velocity = fx_lib.as_ref().map(|lib| lib.velocity_length(exhaust.effect())).unwrap_or(0.0);
+        let hull = class.length * e.length;
         if e.reach > 0.0 && velocity == 0.0 && no_length.insert(exhaust.effect().to_string()) {
             warn!(
-                "plume reach: {} has no velocity length (fx/{}.json, VelocityEmitter.LengthInterpolator or the angle emitter's length); the plume stays at the ship's share",
+                "plume: {} has no velocity length (fx/{}.json, VelocityEmitter.LengthInterpolator or the angle emitter's length); the plume stays at the ship's share",
                 exhaust.effect(),
                 exhaust.effect()
             );
@@ -295,7 +300,19 @@ fn plumes(
         let mesh = mesh.get_or_insert_with(|| meshes.add(plume_mesh())).clone();
         for &Layer { inner, width: w, length: l } in &e.layers {
             let length = plume_length(class.length, e.length, e.reach, velocity, l);
-            let plume_state = Plume { length, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0 };
+            let grew = velocity * e.reach > hull;
+            let log_scale = debug && !*trace;
+            if log_scale {
+                *trace = true;
+            }
+            info!(
+                "plume: {} {} layer {l:.2} hull {hull:.2} velocity {velocity:.2} reach {:.2} length {length:.2}{}",
+                class.name,
+                exhaust.effect(),
+                e.reach,
+                if grew { "" } else { " (velocity x reach does not exceed the hull share)" }
+            );
+            let plume_state = Plume { length, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0, log_scale };
             let material = materials.add(PlumeMaterial {
                 base: additive_base(None),
                 extension: PlumeGlow {
@@ -347,6 +364,10 @@ fn plume_motion(
             // 0 while reach is off, so a look without the key keeps the shader's UV noise.
             m.extension.u.params.z = plume_span(reach, tf.scale.z);
             p.shown = p.thrust;
+        }
+        // PROCYON_PLUME=1: the first cone's drawn length each frame (scale.z), after thrust has eased it in.
+        if p.log_scale {
+            info!("plume scale: length {:.3} thrust {:.3} scale_z {:.3}", p.length, p.thrust, tf.scale.z);
         }
     }
 }
@@ -542,7 +563,7 @@ mod tests {
 
     #[test]
     fn a_plume_grows_with_thrust_and_trails_astern() {
-        let p = Plume { length: 10.0, width: 1.0, thrust: 0.0, clock: 0.0, seed: 0.0, shown: 0.0 };
+        let p = Plume { length: 10.0, width: 1.0, thrust: 0.0, clock: 0.0, seed: 0.0, shown: 0.0, log_scale: false };
         assert!(plume_scale(&p, 0.0).z < plume_scale(&p, 1.0).z);
         assert_eq!(plume_scale(&p, 1.0), Vec3::new(1.0, 1.0, 10.0), "no flicker at clock 0 and seed 0");
         let m = plume_mesh();
@@ -573,6 +594,21 @@ mod tests {
         // 0.6 of an extra-heavy exhaust (velocity length 16) is still under this hull's share, and over a shorter hull's.
         assert_eq!(plume_length(ship, share, 0.6, 16.0, 1.0), hull);
         assert!((plume_length(20.0, share, 0.6, 16.0, 1.0) - 9.6).abs() < 1e-4);
+    }
+
+    #[test]
+    fn reach_0_6_leaves_a_size_matched_engine_on_the_hull_share() {
+        // derive.rs bands: under 14 Light, 22 Medium, 32 Heavy, else ExtraHeavy. Retail throws double each step
+        // (2, 4, 8, 16). At reach 0.6 the throw of the class a hull that size carries stays under `length` 0.36 of the hull,
+        // so the cone is the same length as with no reach. A short hull that carries a heavier exhaust does grow.
+        let share = 0.36;
+        let reach = 0.6;
+        for (ship, velocity) in [(13.5, 2.0), (18.0, 4.0), (28.0, 8.0), (40.0, 16.0)] {
+            let hull = ship * share;
+            assert!(velocity * reach <= hull, "{ship}");
+            assert_eq!(plume_length(ship, share, reach, velocity, 1.0), hull);
+        }
+        assert!((plume_length(13.5, share, reach, 16.0, 1.0) - 9.6).abs() < 1e-4, "a cutter-sized hull with ExtraHeavy");
     }
 
     #[test]

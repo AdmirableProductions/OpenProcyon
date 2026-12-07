@@ -92,6 +92,11 @@ impl Curve {
             }
         }
     }
+    /// The greatest key value, or 0 when the curve is empty. An exhaust's throw is this, not always the value at time 0:
+    /// a curve may leave 0 and rise.
+    pub(super) fn peak(&self) -> f32 {
+        self.0.iter().fold(0.0, |m, (_, v)| m.max(*v))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -190,11 +195,17 @@ impl FxLib {
         self.effects.iter().map(|(n, &i)| (n.as_str(), i))
     }
 
-    /// The effect's velocity-emitter length at the start of its curve, in world units per second, before the ship's speed
-    /// scales it. The longest among its primitives. 0 when the effect is unknown or has no velocity length.
+    /// How far the effect throws a particle, in world units per second, before the ship's speed scales it. The greatest
+    /// length key on its sphere velocity emitter or its angle velocity emitter, over every primitive. A curve's value at
+    /// time 0 is not enough: engine exhausts rise from 0. 0 when the effect is unknown or neither emitter has a length.
     pub fn velocity_length(&self, name: &str) -> f32 {
-        let Some(&i) = self.effects.get(name) else { return 0.0 };
-        self.list.get(i).map(|e| e.prims.iter().map(|p| p.vel_l.at(0.0, 0.0)).fold(0.0, f32::max)).unwrap_or(0.0)
+        let Some(i) = self.effect_index(name) else { return 0.0 };
+        self.list.get(i).map(|e| e.prims.iter().map(|p| p.vel_l.peak().max(p.vel_ang_len.peak())).fold(0.0, f32::max)).unwrap_or(0.0)
+    }
+
+    /// The effect's index. The ship data's name, or the same letters in another case (the index keeps the file's spelling).
+    fn effect_index(&self, name: &str) -> Option<usize> {
+        self.effects.get(name).copied().or_else(|| self.effects.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, &i)| i))
     }
 
     /// The file name of a particle texture (`ParticleGroup::texture`), as the effect names it (`ThickSmoke.tga`).
@@ -241,10 +252,12 @@ fn c3(v: Option<&Value>) -> [Curve; 3] {
 pub(super) fn parse_prim(p: &Value, tex_names: &mut Vec<String>) -> Prim {
     let flag = |k: &str| p[k].as_bool().unwrap_or(false);
     let num = |k: &str| p[k].as_f64().unwrap_or(0.0) as f32;
-    let pe = p.get("PositionEmitter");
-    let ve = p.get("VelocityEmitter");
-    let pa = p.get("CHUNKDATA_POSITION_ANGLE_EMITTER");
-    let va = p.get("CHUNKDATA_VELOCITY_ANGLE_EMITTER");
+    // One emitter stays an object. A repeated block is a list (`tools/eft.py`); the first is the one the plume's reach reads,
+    // and the particle sim reads the same value.
+    let pe = first(p.get("PositionEmitter"));
+    let ve = first(p.get("VelocityEmitter"));
+    let pa = first(p.get("CHUNKDATA_POSITION_ANGLE_EMITTER"));
+    let va = first(p.get("CHUNKDATA_VELOCITY_ANGLE_EMITTER"));
     // Per-spawn chunks (colour fader, size, rectangle, rotation) override the common ones; the original creates them per spawned
     // batch, so their curves run over the particle's own age (e.g. the engine's orange fade lives only here).
     let mut merged = p["CommonPropertiesChunk"].clone();
@@ -340,8 +353,8 @@ pub(super) fn parse_prim(p: &Value, tex_names: &mut Vec<String>) -> Prim {
         pos_le: Curve::from(pe.and_then(|e| e.get("LengthErrorInterpolator"))),
         vel_t: c3(ve.and_then(|e| e.get("EmitterTargetPositionInterpolator3"))),
         vel_r: Curve::from(ve.and_then(|e| e.get("RadiusInterpolator"))),
-        vel_l: Curve::from(ve.and_then(|e| e.get("LengthInterpolator"))),
-        vel_le: Curve::from(ve.and_then(|e| e.get("LengthErrorInterpolator"))),
+        vel_l: Curve::from(first(ve.and_then(|e| e.get("LengthInterpolator")))),
+        vel_le: Curve::from(first(ve.and_then(|e| e.get("LengthErrorInterpolator")))),
         target_on: flag("CHUNKDATA_ENABLE_TARGET_EMITTER"),
         target_pos_velocity: flag("CHUNKDATA_TARGET_EMITTER_USE_POSITION_FOR_VELOCITY"),
         angle_on: flag("CHUNKDATA_ENABLE_ANGLE_EMITTER"),
@@ -349,8 +362,8 @@ pub(super) fn parse_prim(p: &Value, tex_names: &mut Vec<String>) -> Prim {
         vel_ang_dir: c3(va.and_then(|e| e.get("CHUNK_ANGLEEMITTER_TARGET_POSITION_INTERPOLATOR3"))),
         vel_ang_min: Curve::from(va.and_then(|e| e.get("CHUNK_ANGLEEMITTER_MIN_ANGLE"))),
         vel_ang_max: Curve::from(va.and_then(|e| e.get("CHUNK_ANGLEEMITTER_MAX_ANGLE"))),
-        vel_ang_len: Curve::from(va.and_then(|e| e.get("CHUNK_ANGLEEMITTER_LENGTHINTERPOLATOR"))),
-        vel_ang_len_err: Curve::from(va.and_then(|e| e.get("CHUNK_ANGLEEMITTER_LENGTHERRORINTERPOLATOR"))),
+        vel_ang_len: Curve::from(first(va.and_then(|e| e.get("CHUNK_ANGLEEMITTER_LENGTHINTERPOLATOR")))),
+        vel_ang_len_err: Curve::from(first(va.and_then(|e| e.get("CHUNK_ANGLEEMITTER_LENGTHERRORINTERPOLATOR")))),
         ang_dir: c3(pa.and_then(|e| e.get("CHUNK_ANGLEEMITTER_TARGET_POSITION_INTERPOLATOR3"))),
         ang_min: Curve::from(pa.and_then(|e| e.get("CHUNK_ANGLEEMITTER_MIN_ANGLE"))),
         ang_max: Curve::from(pa.and_then(|e| e.get("CHUNK_ANGLEEMITTER_MAX_ANGLE"))),
@@ -581,6 +594,69 @@ mod tests {
         let mut names = vec![];
         let prim = parse_prim(&doc["Primitive"][0], &mut names);
         assert_eq!((names[prim.tex.unwrap()].as_str(), names[prim.tex2.unwrap()].as_str()), ("cannonballpseudo00", "cannonballfrontpseudo00"));
+    }
+
+    /// `fx/<name>.json` as the exporter writes it (`tools/eft.py`): one primitive, the length curve under the emitter.
+    fn library_with(name: &str, primitive: Value) -> FxLib {
+        let dir = std::env::temp_dir().join(format!("procyon-fx-reach-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.json"), serde_json::to_string(&vec![name]).unwrap()).unwrap();
+        std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string(&serde_json::json!({"Primitive": [primitive]})).unwrap()).unwrap();
+        let lib = FxLib::from_dir(&dir, None);
+        std::fs::remove_dir_all(dir).unwrap();
+        lib
+    }
+
+    #[test]
+    fn an_exhaust_length_is_the_highest_key_not_the_value_at_time_zero() {
+        // NavyEngine_ExtraHeavy's throw. A curve that opens at 0 used to report 0, so engines.reach left the plume at the hull's share.
+        let rising = library_with(
+            "NavyEngine_ExtraHeavy",
+            serde_json::json!({
+                "VelocityEmitter": {"LengthInterpolator": {"curve": [[0.0, 0.0], [1.0, 16.0]]}}
+            }),
+        );
+        assert_eq!(rising.velocity_length("NavyEngine_ExtraHeavy"), 16.0);
+        assert_eq!(rising.velocity_length("navyengine_extraheavy"), 16.0, "the ship data's spelling still finds the file");
+        assert_eq!(rising.velocity_length("no such effect"), 0.0);
+        // A repeated emitter block is a list. The length curve may be a list too.
+        let listed = library_with(
+            "NavyEngine_Heavy",
+            serde_json::json!({
+                "VelocityEmitter": [{"LengthInterpolator": [{"curve": [[0.0, 8.0]]}]}]
+            }),
+        );
+        assert_eq!(listed.velocity_length("NavyEngine_Heavy"), 8.0);
+        // The speed can sit on the angle emitter instead of the sphere emitter.
+        let angled = library_with(
+            "NavyEngine_Medium",
+            serde_json::json!({
+                "CHUNKDATA_VELOCITY_ANGLE_EMITTER": {"CHUNK_ANGLEEMITTER_LENGTHINTERPOLATOR": {"curve": [[0.0, 4.0]]}}
+            }),
+        );
+        assert_eq!(angled.velocity_length("NavyEngine_Medium"), 4.0);
+        let constant = library_with(
+            "NavyEngine_Light",
+            serde_json::json!({
+                "VelocityEmitter": {"LengthInterpolator": {"curve": [[0.0, 2.0]]}}
+            }),
+        );
+        assert_eq!(constant.velocity_length("NavyEngine_Light"), 2.0);
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn shipped_navy_engine_files_have_a_velocity_length() {
+        // assets/fx/NavyEngine_<weight>.json, the names ship.json stores on each exhaust. The length is the highest key of
+        // VelocityEmitter.LengthInterpolator or CHUNKDATA_VELOCITY_ANGLE_EMITTER.CHUNK_ANGLEEMITTER_LENGTHINTERPOLATOR.
+        let lib = FxLib::from_world(&mut World::new());
+        let v = |n: &str| lib.velocity_length(n);
+        let (light, medium, heavy, extra) = (v("NavyEngine_Light"), v("NavyEngine_Medium"), v("NavyEngine_Heavy"), v("NavyEngine_ExtraHeavy"));
+        assert!(
+            light > 0.0 && medium > light && heavy > medium && extra > heavy,
+            "fx/NavyEngine_Light.json {light}, Medium {medium}, Heavy {heavy}, ExtraHeavy {extra}: a 0 means neither emitter key above has a positive curve value"
+        );
     }
 }
 

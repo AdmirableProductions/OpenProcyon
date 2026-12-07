@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
 use bevy::shader::ShaderRef;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::kit::{additive, additive_base, no_depth_write};
 use super::{Look, num, rgb};
@@ -273,6 +273,7 @@ fn plumes(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<PlumeMaterial>>,
     mut mesh: Local<Option<Handle<Mesh>>>,
+    mut no_length: Local<HashSet<String>>,
 ) {
     let (Some(e), Some(lib)) = (&look.engines, lib) else { return };
     for (engine, exhaust, parent, local) in &new {
@@ -283,6 +284,13 @@ fn plumes(
         let class = &lib.classes[ship.class];
         let edge = e.colors.get(&class.race).copied().unwrap_or(e.default);
         let velocity = fx_lib.as_ref().map(|lib| lib.velocity_length(exhaust.effect())).unwrap_or(0.0);
+        if e.reach > 0.0 && velocity == 0.0 && no_length.insert(exhaust.effect().to_string()) {
+            warn!(
+                "plume reach: {} has no velocity length (fx/{}.json, VelocityEmitter.LengthInterpolator or the angle emitter's length); the plume stays at the ship's share",
+                exhaust.effect(),
+                exhaust.effect()
+            );
+        }
         let seed = (engine.index().index() as f32 * 0.618).fract() * 10.0;
         let mesh = mesh.get_or_insert_with(|| meshes.add(plume_mesh())).clone();
         for &Layer { inner, width: w, length: l } in &e.layers {
@@ -565,5 +573,13 @@ mod tests {
         // 0.6 of an extra-heavy exhaust (velocity length 16) is still under this hull's share, and over a shorter hull's.
         assert_eq!(plume_length(ship, share, 0.6, 16.0, 1.0), hull);
         assert!((plume_length(20.0, share, 0.6, 16.0, 1.0) - 9.6).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_remaster_look_reaches_the_plume_system_with_reach_0_6() {
+        let profile: Value = serde_json::from_str(include_str!("../../../mods/remaster/data/render/look.json")).unwrap();
+        let engines = parse_engines(&profile["engines"]).expect("the remaster look has an engines object");
+        assert_eq!((engines.reach, engines.length), (0.6, 0.36));
+        assert_eq!(super::super::Look::parse(&profile).engines.as_ref().map(|e| e.reach), Some(0.6));
     }
 }

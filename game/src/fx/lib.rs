@@ -190,6 +190,13 @@ impl FxLib {
         self.effects.iter().map(|(n, &i)| (n.as_str(), i))
     }
 
+    /// The effect's velocity-emitter length at the start of its curve, in world units per second, before the ship's speed
+    /// scales it. The longest among its primitives. 0 when the effect is unknown or has no velocity length.
+    pub fn velocity_length(&self, name: &str) -> f32 {
+        let Some(&i) = self.effects.get(name) else { return 0.0 };
+        self.list.get(i).map(|e| e.prims.iter().map(|p| p.vel_l.at(0.0, 0.0)).fold(0.0, f32::max)).unwrap_or(0.0)
+    }
+
     /// The file name of a particle texture (`ParticleGroup::texture`), as the effect names it (`ThickSmoke.tga`).
     pub fn texture_name(&self, texture: usize) -> Option<&str> {
         self.tex_names.get(texture).map(String::as_str)

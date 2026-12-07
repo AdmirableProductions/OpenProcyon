@@ -16,7 +16,7 @@ use bevy::shader::ShaderRef;
 use serde_json::Value;
 use std::collections::HashMap;
 
-use super::kit::{additive, additive_base};
+use super::kit::{additive, additive_base, no_depth_write};
 use super::{Look, num, rgb};
 use crate::fx::{EffectMaterial, Fx};
 
@@ -37,6 +37,10 @@ pub struct Engines {
     /// Plume length and radius at full thrust, as shares of the ship's length.
     pub length: f32,
     pub width: f32,
+    /// Not retail: world units of plume at full thrust per unit of the exhaust effect's velocity length. 0, the default when the
+    /// key is missing, ignores the effect, so every engine on a hull is `length` of the ship's length. A longer effect then trails
+    /// at least this far; a shorter one does not grow.
+    pub reach: f32,
     /// The cones drawn per engine, each a share of that size; `inner` tells the shader which is the core.
     pub layers: Vec<Layer>,
     pub brightness: f32,
@@ -74,6 +78,7 @@ pub fn parse_engines(v: &Value) -> Option<Engines> {
         core: rgb(&v["core"]).unwrap_or(Vec3::new(1.0, 0.95, 0.85)),
         length: num(&v["length"], 0.45),
         width: num(&v["width"], 0.05),
+        reach: num(&v["reach"], 0.0).max(0.0),
         layers: match v["layers"].as_array() {
             Some(a) => a.iter().map(|l| Layer { inner: l["inner"].as_bool().unwrap_or(false), width: num(&l["width"], 1.0), length: num(&l["length"], 1.0) }).collect(),
             None => vec![Layer { inner: false, width: 1.0, length: 1.0 }, Layer { inner: true, width: 0.42, length: 0.5 }],
@@ -100,7 +105,7 @@ pub fn parse_wakes(v: &Value) -> Option<Wakes> {
 pub struct PlumeUniform {
     pub core: Vec4,
     pub edge: Vec4,
-    /// x: brightness, y: thrust (written only when it moves), z: unused (the clock is the frame data's), w: seed
+    /// x: brightness, y: thrust (written only when it moves), z: the cone's world length when `reach` is set (0 keeps the shader's UV noise), w: seed
     pub params: Vec4,
 }
 
@@ -124,6 +129,9 @@ impl MaterialExtension for PlumeGlow {
         _: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         additive(descriptor);
+        // AlphaMode::Blend already leaves this pass's depth unwritten. Keep it that way, so a faint fragment cannot punch a hole
+        // in the flame or in whatever is behind it. At the default reach this changes nothing that is drawn.
+        no_depth_write(descriptor);
         Ok(())
     }
 }
@@ -243,10 +251,23 @@ fn plume_mesh() -> Mesh {
     m
 }
 
+/// Not retail: full-thrust plume length. `reach` 0 keeps every engine at `share` of the ship's length, which is today's length.
+/// A positive `reach` lets a longer exhaust effect trail further; a shorter one stays at the ship's share.
+fn plume_length(ship: f32, share: f32, reach: f32, velocity: f32, layer: f32) -> f32 {
+    (ship * share).max(velocity * reach.max(0.0)) * layer
+}
+
+/// `params.z` for the plume shader. 0 unless `reach` is set, so the noise and shock diamonds stay in UV. With `reach`, the cone's
+/// current world length, and the shader spaces those features in world units.
+fn plume_span(reach: f32, scale_z: f32) -> f32 {
+    if reach > 0.0 { scale_z } else { 0.0 }
+}
+
 fn plumes(
     mut commands: Commands,
     look: Res<Look>,
     lib: Option<Res<crate::combat::Library>>,
+    fx_lib: Option<Res<crate::fx::FxLib>>,
     new: Query<(Entity, &crate::combat::Engine, &ChildOf, &Transform), Added<crate::combat::Engine>>,
     ships: Query<&crate::Ship>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -261,24 +282,26 @@ fn plumes(
         }
         let class = &lib.classes[ship.class];
         let edge = e.colors.get(&class.race).copied().unwrap_or(e.default);
+        let velocity = fx_lib.as_ref().map(|lib| lib.velocity_length(exhaust.effect())).unwrap_or(0.0);
         let seed = (engine.index().index() as f32 * 0.618).fract() * 10.0;
         let mesh = mesh.get_or_insert_with(|| meshes.add(plume_mesh())).clone();
         for &Layer { inner, width: w, length: l } in &e.layers {
+            let length = plume_length(class.length, e.length, e.reach, velocity, l);
+            let plume_state = Plume { length, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0 };
             let material = materials.add(PlumeMaterial {
                 base: additive_base(None),
                 extension: PlumeGlow {
-                    u: PlumeUniform { core: e.core.extend(0.0), edge: edge.extend(if inner { 1.0 } else { 0.0 }), params: Vec4::new(e.brightness, 0.0, 0.0, seed + l) },
+                    u: PlumeUniform {
+                        core: e.core.extend(0.0),
+                        edge: edge.extend(if inner { 1.0 } else { 0.0 }),
+                        params: Vec4::new(e.brightness, 0.0, plume_span(e.reach, plume_scale(&plume_state, 0.0).z), seed + l),
+                    },
                     frame: default(),
                 },
             });
             // the engine's own rotation is undone, so the plume trails straight astern of the ship
-            let plume = (
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material),
-                Transform { rotation: local.rotation.inverse(), scale: Vec3::ZERO, ..default() },
-                Plume { length: class.length * e.length * l, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0 },
-                NotShadowCaster,
-            );
+            let plume =
+                (Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform { rotation: local.rotation.inverse(), scale: Vec3::ZERO, ..default() }, plume_state, NotShadowCaster);
             commands.entity(engine).queue_silenced(move |mut fx: EntityWorldMut| {
                 fx.with_child(plume);
             });
@@ -296,11 +319,13 @@ fn plume_scale(p: &Plume, thrust: f32) -> Vec3 {
 
 fn plume_motion(
     time: Res<Time>,
+    look: Res<Look>,
     engines: Query<(&crate::combat::Engine, &Fx)>,
     mut plumes: Query<(&mut Plume, &ChildOf, &mut Transform, &mut Visibility, &MeshMaterial3d<PlumeMaterial>)>,
     mut materials: ResMut<Assets<PlumeMaterial>>,
 ) {
     let dt = time.delta_secs();
+    let reach = look.engines.as_ref().map(|e| e.reach).unwrap_or(0.0);
     for (mut p, parent, mut tf, mut vis, mat) in &mut plumes {
         let target = engines.get(parent.parent()).map_or(0.0, |(e, fx)| if fx.emitting { e.thrust() } else { 0.0 });
         p.thrust += (target - p.thrust) * (dt * PLUME_THRUST_RATE).min(1.0);
@@ -311,6 +336,8 @@ fn plume_motion(
             && let Some(mut m) = materials.get_mut(&mat.0)
         {
             m.extension.u.params.y = p.thrust;
+            // 0 while reach is off, so a look without the key keeps the shader's UV noise.
+            m.extension.u.params.z = plume_span(reach, tf.scale.z);
             p.shown = p.thrust;
         }
     }
@@ -455,7 +482,9 @@ mod tests {
     fn plume_profile_parses_with_defaults_and_faction_colours() {
         let e = parse_engines(&serde_json::json!({"colors": {"Navy": [0.3, 0.6, 1.0]}, "particles": 0.3})).unwrap();
         assert_eq!(e.colors.get("Navy"), Some(&Vec3::new(0.3, 0.6, 1.0)));
-        assert_eq!((e.particles, e.length, e.layers.len()), (0.3, 0.45, 2));
+        assert_eq!((e.particles, e.length, e.layers.len(), e.reach), (0.3, 0.45, 2, 0.0));
+        assert_eq!(parse_engines(&serde_json::json!({"reach": 0.6})).map(|e| e.reach), Some(0.6));
+        assert_eq!(parse_engines(&serde_json::json!({"reach": -1.0})).map(|e| e.reach), Some(0.0), "a negative reach stays off");
         let one = parse_engines(&serde_json::json!({"layers": [{"width": 0.5}]})).unwrap();
         assert_eq!(one.layers, [Layer { inner: false, width: 0.5, length: 1.0 }]);
         assert!(parse_engines(&Value::Null).is_none() && parse_wakes(&Value::Null).is_none());
@@ -512,5 +541,29 @@ mod tests {
         let Some(VertexAttributeValues::Float32x3(pos)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
         assert!(pos.iter().all(|p| (0.0..=1.0).contains(&p[2])), "the unit plume runs from the nozzle (z 0) astern (z 1)");
         assert!(m.indices().unwrap().iter().all(|i| i < pos.len()));
+    }
+
+    #[test]
+    fn a_missing_reach_keeps_todays_plume_length_and_uv_noise() {
+        let (ship, share, layer) = (31.0_f32, 0.36, 1.0);
+        let today = ship * share * layer;
+        assert_eq!(parse_engines(&serde_json::json!({})).unwrap().reach, 0.0, "a missing reach is off");
+        assert_eq!(plume_length(ship, share, 0.0, 16.0, layer), today, "reach 0 ignores the effect's velocity length");
+        assert_eq!(plume_length(ship, share, 0.0, 0.0, 0.5), today * 0.5, "a layer keeps its share of today's length");
+        assert_eq!(plume_span(0.0, 11.16), 0.0, "no reach: the shader's noise stays in UV");
+    }
+
+    #[test]
+    fn a_longer_exhaust_effect_lengthens_its_plume_and_a_shorter_one_does_not() {
+        let ship = 31.0;
+        let share = 0.36;
+        let hull = ship * share;
+        assert_eq!(plume_length(ship, share, 1.2, 8.0, 1.0), hull, "a short effect stays at the ship's share");
+        assert!((plume_length(ship, share, 1.2, 16.0, 1.0) - 19.2).abs() < 1e-4, "a long effect trails reach times its velocity length");
+        assert!((plume_length(ship, share, 1.2, 16.0, 0.5) - 9.6).abs() < 1e-4, "a layer keeps its share of that length");
+        assert_eq!(plume_span(1.2, 19.2), 19.2, "reach on: the shader spaces noise by the cone's world length");
+        // 0.6 of an extra-heavy exhaust (velocity length 16) is still under this hull's share, and over a shorter hull's.
+        assert_eq!(plume_length(ship, share, 0.6, 16.0, 1.0), hull);
+        assert!((plume_length(20.0, share, 0.6, 16.0, 1.0) - 9.6).abs() < 1e-4);
     }
 }

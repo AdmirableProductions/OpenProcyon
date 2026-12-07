@@ -301,6 +301,7 @@
   "engines": {
     "length": 0.36,
     "width": 0.038,
+    "reach": 0.6,
     "brightness": 2.2,
     "core": [
       1.0,

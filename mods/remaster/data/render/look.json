@@ -106,6 +106,7 @@
     ]
   },
   "sails": {
+    "smooth": true,
     "glow": [
       1.0,
       0.55,

@@ -116,6 +116,8 @@ pub enum Action {
     OpenLoad,
     Ingame(Option<Page>),
     PickSave(usize),
+    /// Not retail: flip the Load Campaign list between newest and oldest save first.
+    SortSaves,
     DoLoad,
     DoSave,
     Remove,
@@ -131,6 +133,8 @@ pub enum Action {
     QuickLoad,
     /// Not retail: load the player's newest save (the main menu's Continue).
     Continue,
+    /// Not retail: the main menu's update line (#894) opens the newer release's page (`update::open_page`).
+    OpenUpdate,
     Rebind(usize),
     RestoreKeys,
     /// Step one Sound / Display option (`Settings`).
@@ -567,6 +571,8 @@ pub struct MenuModel<'w> {
     /// A network lobby's rules and what its screens show beyond the rows.
     pub seats: Option<Res<'w, NetSeats>>,
     pub lobby: Option<Res<'w, LobbyView>>,
+    /// The update check (#894), when this run checks.
+    pub update: Option<Res<'w, crate::update::Notice>>,
 }
 /// An entry of an open pull-down list (see `classic::menu::dropdown`); `.0` is whether it also picks on release.
 #[derive(Component)]
@@ -754,7 +760,9 @@ impl MenuModel<'_> {
                 sk.map_scroll,
                 sk.slot_scroll
             ) + &if self.ig.page() == Some(Page::Summary) { self.stats.table() } else { String::new() }
-                + &format!("|{:?}|{:?}|{}|{:?}|{:?}", self.net, self.notice, self.net_lobby.is_some(), self.seats.as_deref(), self.lobby.as_deref()),
+                + &format!("|{:?}|{:?}|{}|{:?}|{:?}", self.net, self.notice, self.net_lobby.is_some(), self.seats.as_deref(), self.lobby.as_deref())
+                // the update answer comes after the menu is drawn
+                + &format!("|{:?}", self.update.as_deref().and_then(crate::update::Notice::newer)),
         )
     }
 }
@@ -984,9 +992,8 @@ fn apply(sk: &mut Skirmish, lib: &Library, action: &Action) {
         Action::FlagPicker(open) => sk.flag_picker = *open,
         Action::PickFlag(n) => {
             let n = (*n).min(9);
-            if let Some(i) = sk.me()
-                && !sk.flag_taken(i, sk.slots[i].race, n)
-            {
+            // The original takes any of the ten, one another fleet of the type flies included.
+            if let Some(i) = sk.me() {
                 sk.slots[i].flag = n;
                 sk.flag_picker = false;
             }

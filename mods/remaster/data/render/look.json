@@ -42,15 +42,24 @@
   },
   "black_holes": {
     "replace": true,
-    "horizon": 0.25,
-    "ring": 0.006,
-    "lensing": 0.04,
-    "disc": {"color": [1.0, 0.36, 0.05], "inner": 0.27, "outer": 0.46, "spin": 0.08, "brightness": 1.0},
-    "glow": 0.15,
+    "horizon": 0.08,
+    "ring": 0.1,
+    "lensing": 0.2,
+    "disc": {
+      "color": [1.0, 0.36, 0.05],
+      "inner": 0.01,
+      "outer": 15,
+      "spin": 0.5,
+      "brightness": 5.0,
+      "sharpness": 1.7,
+      "detail": 1.8,
+      "particles": {"count": 56, "size": 0.003, "brightness": 0.05}
+    },
+    "glow": 0.0,
     "ribbons": 0.0,
     "ribbon_color": [1.0, 0.45, 0.1],
-    "drop": 0.02,
-    "volume": {"thickness": 0.09, "steps": 40},
+    "drop": 0.05,
+    "volume": {"thickness": 0.01, "steps": 40, "opacity": 0},
     "funnel": {"depth": 0.0, "throat": 0.2, "rim": [0.35, 0.07, 0.03]}
   },
   "nebulae": {

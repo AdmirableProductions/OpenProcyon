@@ -20,18 +20,20 @@ import openprocyon::render::frame::frame;
 struct Hole {
     // xyz: centre (world), w: pull radius
     centre: vec4<f32>,
-    // x: horizon (lip) radius, y: core radius, z: ring thickness (world units), w: lensing strength
+    // x: horizon (lip) radius, y: core radius, z: ring thickness (world units), w: disc.sharpness (volume; 1 = the earlier sheet)
     shape: vec4<f32>,
-    // x: disc inner radius, y: outer radius (world units), z: spin (turns a second), w: brightness
+    // x: disc inner radius, y: outer radius (world units), z: spin (turns a second, positive = clockwise from above), w: brightness
     disc: vec4<f32>,
     // rgb: the hot colour (toward the core)
     color: vec4<f32>,
-    // x: swallow flash 0..1, y: glow (the clock is frame.clock)
+    // x: swallow flash 0..1, y: glow, z: volume.opacity, w: disc.detail (volume; 1 = the earlier strands). The clock is frame.clock
     params: vec4<f32>,
     // x: funnel depth, y: throat radius, z: how far under the plane the rim lies (world units)
     funnel: vec4<f32>,
     // rgb: the outer water
     rim: vec4<f32>,
+    // Not retail: x disc.particles.count, y mote radius, z mote brightness, w 1 when the volume annulus is on
+    motes: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> hole: Hole;
@@ -74,12 +76,14 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let hot = pow(1.0 - smoothstep(pit, 0.75 * radius, rho), 2.2);
     let eye = 1.0 - smoothstep(1.05 * lip, 1.9 * lip, rho);
 
-    // gas looked up along log spirals turning clockwise seen from above, sliding inward: water running into the core
+    // gas looked up along log spirals. Positive spin is clockwise from above (a point at +X moves toward -Z), the same
+    // way the retail vortex steps a positive angle. The sample angle is turned back, so the feature's world angle increases.
     let turn = hole.disc.z * t * 6.2831853;
-    let theta = atan2(-rel.z, rel.x) + turn;
+    let theta = atan2(-rel.z, rel.x) - turn;
     let lr = log(max(rho, 1.0) / max(radius, 1.0));
-    let w = spiral(2.0 * (theta - 2.0 * lr), 0.9, lr * 0.7 + t * 0.03 + 1.3, vec2<f32>(4.0)).g - 0.5;
-    let wound = theta - 1.9 * lr + w * 1.4;
+    // arms wind so the outer gas trails that clockwise flow (inner angle larger), without changing the spin
+    let w = spiral(2.0 * (theta + 2.0 * lr), 0.9, lr * 0.7 + t * 0.03 + 1.3, vec2<f32>(4.0)).g - 0.5;
+    let wound = theta + 1.9 * lr + w * 1.4;
 
     // two broad arms with dark gaps (the film's hole is two opposing streams of gas wound round a pale core); the gaps close
     // toward the lip so the eye is a full sheet
@@ -94,7 +98,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let strands = clamp(0.45 * f1 + 0.35 * f2 + 0.2 * f3, 0.0, 1.0);
     let fibre = smoothstep(0.3, 0.75, strands);
     // a coarse billow so the bands are not even
-    let billow = spiral(2.0 * (theta - 1.2 * lr), 1.3, lr * 0.8 + t * 0.02 + 5.0, vec2<f32>(4.0)).r;
+    let billow = spiral(2.0 * (theta + 1.2 * lr), 1.3, lr * 0.8 + t * 0.02 + 5.0, vec2<f32>(4.0)).r;
 
     let body = arms * (0.25 + 0.95 * fibre) * (0.55 + 0.9 * billow);
     let dens = smoothstep(0.1, 0.8, body + 0.2 * eye);

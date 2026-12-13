@@ -250,6 +250,17 @@ fn positive_spin_is_clockwise_from_above() {
 }
 
 #[test]
+fn a_nearer_surface_hides_the_horizon_ring() {
+    assert!(nearer_hides_the_ring(12.0, 4.0), "a sail in front of the ring hides it");
+    assert!(!nearer_hides_the_ring(4.0, 12.0), "a ship behind the ring leaves it");
+    assert!(!nearer_hides_the_ring(8.0, 1.0e9), "no surface: the ring stays");
+    let volume = include_str!("../../../../mods/remaster/shaders/blackhole_volume.wesl");
+    assert!(volume.contains("t_ring < scene_t"), "the ring and its glow are depth-tested against the prepass");
+    assert!(volume.contains("scene_t = t_scene") && volume.contains("ball = false"), "the ball ends at the same surface");
+    assert!(volume.contains("abs(world.y - water_y) <= 0.35"), "only the water sheet is skipped, not a hull above it");
+}
+
+#[test]
 fn the_remaster_profile_opts_into_the_tuned_look() {
     let v: Value = serde_json::from_str(include_str!("../../../../mods/remaster/data/render/look.json")).unwrap();
     let b = parse(&v["black_holes"]).unwrap();

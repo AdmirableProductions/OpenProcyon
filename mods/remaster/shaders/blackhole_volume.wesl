@@ -127,33 +127,39 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
         }
     }
 
-    // the scene: the march ends at the nearest hull or island (the depth prepass). A sharpened disc ignores the water
-    // at the ship plane so it cannot cancel the ball, and the lowered disc stays visible under it
+    // the scene: the march, the ball and the ring end at the nearest hull, sail or island (the depth prepass).
+    // scene_t stays huge when the ray hits nothing, so an empty view still draws the hole.
+    var scene_t = 1.0e9;
     @if(DEPTH_PREPASS)
     {
         let sdp = prepass_utils::prepass_depth(in.position, 0u);
         if sdp > 0.0 {
             let forward = -view.world_from_view[2].xyz;
             let t_scene = (view.clip_from_view[3][2] / sdp) / max(dot(dir, forward), 0.05);
-            // a sharpened disc leaves the water at the ship plane in place, so the water cannot eat the ball
-            var keep = true;
+            // a sharpened disc leaves only the flat water sheet in place, so the sheet cannot cancel the ball.
+            // a hull, sail or railing sits above that sheet and hides the hole
+            var water = false;
             if !legacy {
                 let world = eye + dir * t_scene;
                 let rel_s = world - c;
                 let water_y = c.y + hole.funnel.w;
-                keep = !(length(vec2<f32>(rel_s.x, rel_s.z)) <= max(hole.disc.y, rs) * 1.05 && abs(world.y - water_y) <= 2.0);
+                water = length(vec2<f32>(rel_s.x, rel_s.z)) <= max(hole.disc.y, rs) * 1.05 && abs(world.y - water_y) <= 0.35;
             }
-            if t_scene < t1 && keep {
-                t1 = t_scene;
-                ball = false;
+            if !water {
+                scene_t = t_scene;
+                if t_scene < t1 {
+                    t1 = t_scene;
+                    ball = false;
+                }
             }
         }
     }
 
-    // the ring of light round the ball's edge: the ray's closest approach to the centre, in front of the camera only
+    // the ring and its glow sit at the ray's closest approach. A nearer surface hides them (t_ring < scene_t).
     let closest = length(oc - dir * bb);
+    let t_ring = -bb;
     var ring_light = vec3<f32>(0.0);
-    if bb < 0.0 {
+    if bb < 0.0 && t_ring < scene_t {
         let w = max(0.02 * rs, 1.5 * fwidth(closest));
         let r = exp(-pow((closest - rs * 1.04) / w, 2.0));
         let halo = exp(-max(closest - rs, 0.0) / (0.25 * rs)) * smoothstep(rs * 0.9, rs * 1.0, closest) * 0.25;
@@ -293,9 +299,9 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
         let col_m = mix(hole.color.rgb, vec3<f32>(1.0, 0.82, 0.5), hot_m * 0.85);
         light += col_m * glow_m * mote_b * (0.55 + 0.9 * hot_m);
     }
-    // the ball is opaque black: what is behind it, gas included, is hidden
+    // the ball is opaque black only while nothing nearer has already ended the ray
     let alpha = select(1.0 - tr, 1.0, ball);
-    // the ring is drawn over what is in front of the ball's edge, not over the gas that is in front of it
+    // gas in front of the ring still covers it; a surface in front of the ring has already zeroed ring_light
     let ring = ring_light * select(tr, 1.0, ball);
     out.color = vec4<f32>(light + ring, alpha);
     return out;

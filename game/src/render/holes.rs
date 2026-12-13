@@ -179,6 +179,13 @@ pub fn disc_arm_angle(lr: f32) -> f32 {
     -1.9 * lr
 }
 
+/// The horizon ring (and its glow) lies at `part` along the view ray. A scene surface at `scene`, both distances from the
+/// camera, hides it when the surface is closer. The volume shader uses this as `t_ring < scene_t`.
+#[cfg(test)]
+pub fn nearer_hides_the_ring(part: f32, scene: f32) -> bool {
+    scene < part
+}
+
 pub fn parse(v: &Value) -> Option<BlackHoles> {
     v.is_object().then(|| {
         let d = &v["disc"];
@@ -525,7 +532,9 @@ impl MaterialExtension for HoleVolumeGas {
         _: &MeshVertexBufferLayoutRef,
         _: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        // the shader ends its own rays at the scene's depth (and at the ball), so the box's back faces take no depth test and write none
+        // the box's back face is behind everything inside it, so a hardware depth test would hide gas that is in front of a
+        // ship inside the box. The shader depth-tests the march, the ball and the ring against the prepass instead (`scene_t`
+        // in blackhole_volume.wesl) and writes no depth of its own.
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
             depth.depth_write_enabled = Some(false);
             depth.depth_compare = Some(bevy::render::render_resource::CompareFunction::Always);

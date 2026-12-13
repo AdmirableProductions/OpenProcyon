@@ -249,7 +249,7 @@ struct MenuInput<'w> {
 /// What the menu looks up about the battle.
 #[derive(SystemParam)]
 struct MenuScene<'w, 's> {
-    mission: Option<Res<'w, crate::campaign::Mission>>,
+    mission: Option<Res<'w, crate::rules::BattleScript>>,
     fleets: Res<'w, crate::ship::Fleets>,
     sensors: Res<'w, crate::environment::Sensors>,
     lib: Res<'w, Library>,
@@ -257,13 +257,6 @@ struct MenuScene<'w, 's> {
     ships: Query<'w, 's, (Entity, &'static Transform, &'static Ship, &'static Health)>,
     flags: Query<'w, 's, (Has<crate::ship::HoldPosition>, Option<&'static crate::cloak::Cloak>)>,
     scenery: Query<'w, 's, ScenerySpot, (Without<Ship>, Or<(With<crate::combat::Asteroid>, With<crate::environment::SpaceAnimal>, With<crate::collision::Obstacle>)>)>,
-    /// Uninhabited islands: a hull, no guns, no docks, not a rock.
-    islands: Query<
-        'w,
-        's,
-        (),
-        (With<crate::collision::Obstacle>, Without<Ship>, Without<crate::combat::Asteroid>, Without<crate::combat::ArmedBase>, Without<crate::docking::Dockable>),
-    >,
 }
 
 /// Scenery a right click can open the menu on: an asteroid, a space animal or an island (its collision hull).
@@ -344,8 +337,8 @@ fn run_slot(act: Option<Act>, target: Entity, actor: Entity, orders: &mut Orders
             orders.send(CommandKind::Grapple { ship: actor, target: None });
             "HUD_Options_GrappleStop"
         }
-        Some(Act::Dock) if docks.can_dock(actor, target) => {
-            orders.send(CommandKind::Dock { ship: actor, dockee: target, release: true });
+        Some(Act::Dock) if docks.can_dock(target) => {
+            orders.send(CommandKind::Dock { ship: actor, dockee: target });
             "HUD_Options_Dock"
         }
         Some(Act::TowStart) => {
@@ -379,17 +372,17 @@ fn pick_target(
             .filter_map(|(e, tf, sh, _)| ray_hit(&scene.lib.classes[sh.class], tf, ray).map(|t| (e, t)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
     };
-    let ally = nearest(&|sh| docks.viewer().friendly(sh.side), Some(actor));
-    let enemy = nearest(&|sh| !docks.viewer().friendly(sh.side), None);
+    let ally = nearest(&|sh| docks.viewer().friendly(crate::alliance::Party::ship(sh, &scene.lib)), Some(actor));
+    let enemy = nearest(&|sh| !docks.viewer().friendly(crate::alliance::Party::ship(sh, &scene.lib)), None);
     let own = ray_hit(&scene.lib.classes[player_class], player_at, ray);
     if let Some(e) = bar_target {
         if !scene.fleets.roster().contains(&e) {
             return None;
         }
-        Some((e, if e == actor { Kind::Selected } else { Kind::Friendly }, docks.can_dock(actor, e)))
+        Some((e, if e == actor { Kind::Selected } else { Kind::Friendly }, docks.can_dock(e)))
     } else if own.is_some() {
         Some((actor, Kind::Selected, false))
-    } else if let Some((e, ok)) = docks.under(ray, actor) {
+    } else if let Some((e, ok)) = docks.under(ray) {
         Some((e, Kind::Friendly, ok))
     } else if let Some((e, _)) = ally {
         Some((e, Kind::Friendly, false)) // any other friendly ship: Focus, Tow and a greyed Dock
@@ -407,7 +400,6 @@ fn pick_target(
 
 /// The state of the Board, Grapple, Hold and Cloak slots for `actor` and the menu's `target`.
 fn slot_hooks(scene: &MenuScene, boarding: &MenuBoarding, actor: Entity, target: Entity, player_class: usize) -> Hooks {
-    let mission = scene.mission.as_deref();
     let (held, cloak) = scene.flags.get(actor).map(|(h, c)| (h, c.map(|c| (c.stop_shown(), c.stop_shown() || c.can_start())))).unwrap_or_default();
     let cloak = cloak.or_else(|| scene.lib.classes[player_class].cloakable.then_some((false, false)));
     let b = &boarding.boarders;
@@ -423,9 +415,8 @@ fn slot_hooks(scene: &MenuScene, boarding: &MenuBoarding, actor: Entity, target:
         Hooks { board: (on, on || b.can_board(actor, target)), grapple: (grappling, grappling || b.can_grapple(actor)), ..default() }
     };
     (hooks.hold, hooks.cloak) = (held, cloak);
-    // An uninhabited island can be focused whenever the player sees it (scenery has its own view policy, docs/re/visibility.md §1).
-    // PROVISIONAL: from play; the original's island focus rule is not decoded.
-    hooks.focus_unavailable = target != actor && !scene.islands.contains(target) && !scene.sensors.in_sight(actor, target, mission);
+    // Focus needs the interface's sight test (islands and bases by their distance from the camera's focus, docs/re/visibility.md §1).
+    hooks.focus_unavailable = target != actor && !scene.sensors.sees_now(target);
     hooks
 }
 
@@ -495,7 +486,7 @@ fn menu(
         state.swallow.store(true, Ordering::Relaxed);
         let act = slot.map(|i| open.items[i].0);
         let act = match act {
-            Some(Act::Focus) if open.target != actor && !scene.sensors.in_sight(actor, open.target, mission) => Some(Act::Unavailable),
+            Some(Act::Focus) if open.target != actor && !scene.sensors.sees_now(open.target) => Some(Act::Unavailable),
             act => act,
         };
         sfx.write(Sfx::ui(run_slot(act, open.target, actor, &mut orders, &mut orbit, &docks)));
@@ -628,7 +619,6 @@ fn dev_click(
     geometry: Option<Res<MenuGeometry>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut orbit: ResMut<Orbit>,
-    player: Single<Entity, With<crate::PlayerShip>>,
     tender: Query<(Entity, &Transform, &crate::campaign::MissionShip), With<crate::docking::Dockable>>,
     docks: Dockees,
     mut step: Local<u32>,
@@ -645,7 +635,7 @@ fn dev_click(
     match *step {
         0 => {
             orbit.focus = Some(target);
-            let ready = on_target.and_then(|p| docks.under(crate::view::cursor_ray(camera, gt, p)?, *player));
+            let ready = on_target.and_then(|p| docks.under(crate::view::cursor_ray(camera, gt, p)?));
             if ready == Some((target, true)) {
                 *step = 1;
             }
@@ -700,7 +690,7 @@ fn context_cursor(
     hud: Option<Res<HudData>>,
     lib: Res<Library>,
     focus: crate::panels::UiFocus,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     ships: Query<(Entity, &Transform, &Ship, &Health)>,
     objects: Query<
         (Entity, &Transform, Option<&crate::combat::Asteroid>, Option<&crate::environment::SpaceAnimal>),
@@ -747,7 +737,7 @@ fn context_cursor(
             } else {
                 "Cursor_SecondaryShip_Select"
             }
-        } else if let Some((_, ok)) = docks.under(ray, actor) {
+        } else if let Some((_, ok)) = docks.under(ray) {
             if ok { "Cursor_Dock_With_WorldObject_Under_Cursor" } else { "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor" }
         } else if docks.hostile_base_hit(ray, ships.get(actor).ok()?.1.translation).is_some()
             || crate::view::object_hit(objects.iter(), ray, &sensors, mission.as_deref(), docks.viewer()).is_some()
@@ -757,7 +747,7 @@ fn context_cursor(
             ships.iter().find(|(e, tf, sh, h)| !h.destroyed && sensors.player_sees(*e, mission.as_deref()) && ray_hit(&lib.classes[sh.class], tf, ray).is_some())
         {
             // Retail hover: attack an enemy; any other friendly ship that is not dockable is "can't do anything".
-            if !docks.viewer().friendly(sh.side) {
+            if !docks.viewer().friendly(crate::alliance::Party::ship(sh, &lib)) {
                 if fleets.direct() { "Cursor_PrimaryShip_AttackShip" } else { "Cursor_SecondaryShip_AttackShip" }
             } else {
                 "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor"
@@ -843,7 +833,7 @@ mod tests {
     #[test]
     fn a_right_click_finds_islands_and_animals_the_player_sees() {
         let island = crate::collision::Obstacle::from_triangles(&[[Vec3::new(-10.0, 0.0, -10.0), Vec3::new(10.0, 0.0, -10.0), Vec3::new(0.0, 0.0, 10.0)]]);
-        let whale = crate::environment::SpaceAnimal::new("Whale", 3.0, Vec3::ZERO, 1, true);
+        let whale = crate::environment::SpaceAnimal::new("Whale", 3.0, 1, true);
         let (at_island, at_whale) = (Transform::default(), Transform::from_xyz(40.0, 0.0, 0.0));
         let (e_island, e_whale) = (Entity::from_raw_u32(1).unwrap(), Entity::from_raw_u32(2).unwrap());
         let spots = || [(e_island, &at_island, None, None, Some(&island)), (e_whale, &at_whale, None, Some(&whale), None)].into_iter();

@@ -1,8 +1,10 @@
 //! Not retail: black holes of the render profile (`black_holes` block, drawn with the mod's `shaders/blackhole.wesl`). The retail
 //! look is only its additive ribbons (`blackhole.rs`); this puts a flat disc of the pull's radius in the hole's plane, just under
-//! the ships: a black horizon exactly as wide as the kill core (`Pull::core`), a thin bright ring on its edge that marks the kill
-//! zone at any zoom, a hot accretion disc of swirling gas (the baked noise the profile's clouds are made of, `volnoise.rs`) that
-//! turns the way the pull swirls (clockwise seen from above), fading to nothing at the pull radius, and a flash when a ship is
+//! the ships: a black horizon (default as wide as the kill core, `Pull::core`; `horizon` is only the drawn pit, including the
+//! volume's black ball and a flat hole's sky shadow), a thin bright ring on its edge, a hot accretion disc of swirling gas
+//! (the baked noise the profile's clouds are made of, `volnoise.rs`) that
+//! turns the way the pull swirls (clockwise seen from above: positive `disc.spin` moves a point on +X toward -Z, the same way the
+//! retail vortex steps a positive angle), fading to nothing at the pull radius, and a flash when a ship is
 //! swallowed. Without `replace` the retail ribbons stay on top as the infalling streams; with
 //! it the retail glow and beam layers are hidden (`replace.rs`) and the hole's own vortex strips are restyled as thin, hot infall
 //! threads (`shaders/ribbon.wesl`). The disc is thin and crisp (hard inner edge, fine arms, sharp photon ring). All sizes are
@@ -34,7 +36,8 @@ const FLASH_SECONDS: f32 = 1.0;
 /// The `black_holes` block; every size is a share of the hole's pull radius.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlackHoles {
-    /// Radius of the black horizon; the default 0.25 is `Pull::core()`'s share, so the black area is the kill zone.
+    /// Radius of the black horizon, a share of the pull radius. The default 0.25 is `Pull::core()`'s share, so the drawn pit
+    /// matches the kill zone. The volume's black ball and a flat hole's sky shadow follow this; the kill radius does not.
     pub horizon: f32,
     /// Thickness of the bright ring on the horizon's edge (never thinner than a pixel and a half on screen).
     pub ring: f32,
@@ -62,6 +65,8 @@ pub struct BlackHoles {
     pub rim: Vec3,
     /// The hole as a ray-marched volume instead of a flat disc: (thickness of the gas at the rim as a share of the radius, ray steps).
     pub volume: Option<(f32, f32)>,
+    /// Not retail: `volume.opacity`. 0 (default) is the thin sheet; 1 is a denser veil that hides what sits behind the gas.
+    pub opacity: f32,
 }
 
 /// How far down (0..1 of the depth) the whirlpool's funnel is at `share` of the pull radius: a gravity well, nearly flat at the
@@ -120,16 +125,66 @@ pub struct Disc {
     pub color: Vec3,
     pub inner: f32,
     pub outer: f32,
-    /// Turns a second (clockwise seen from above).
+    /// Turns a second. Positive is clockwise seen from above (a point on +X moves toward -Z), the same way the retail vortex
+    /// steps a positive angle.
     pub spin: f32,
     /// Brightness; above 1 so the bloom catches it.
     pub brightness: f32,
+    /// Not retail: tightens the volume disc's vertical and radial falloff. 1 (default) is the earlier sheet. Above 1 also
+    /// marches only the thin slab and lowers the volume by `drop`.
+    pub sharpness: f32,
+    /// Not retail: frequency of the volume disc's spiral arms and strands. 1 (default) is the earlier look.
+    pub detail: f32,
+    /// Not retail: sparse glowing motes that spiral with the volume disc. Off when `count` is 0.
+    pub particles: DiscParticles,
+    /// True when `disc.inner` or `disc.outer` was set, so the volume gas is an annulus. Absent, the gas still fills the pull radius.
+    pub annulus: bool,
+}
+
+/// Not retail: `disc.particles`. Nothing is drawn unless `count` is above 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiscParticles {
+    pub count: f32,
+    /// Radius of one mote, a share of the pull radius.
+    pub size: f32,
+    pub brightness: f32,
+}
+
+/// World angle (`atan2(-z, x)`, radians) of a disc feature that started at `angle`, after `seconds` of `spin` (turns a second).
+/// Positive spin increases the angle: a point on +X moves toward -Z, clockwise from above. The shaders repeat this sign.
+#[cfg(test)]
+pub fn disc_feature_angle(angle: f32, spin: f32, seconds: f32) -> f32 {
+    angle + spin * seconds * std::f32::consts::TAU
+}
+
+/// xz of a volume mote the shader places at `angle` (x = cos, z = sin). Positive `spin` decreases that angle, which is the
+/// same clockwise step as [`disc_feature_angle`]. `kepler` is the radius factor the shader multiplies in (1 at the horizon).
+#[cfg(test)]
+pub fn disc_mote_xz(angle: f32, spin: f32, seconds: f32, kepler: f32) -> Vec2 {
+    let ang = angle - spin * std::f32::consts::TAU * seconds * kepler;
+    let (s, c) = ops::sin_cos(ang);
+    Vec2::new(c, s)
+}
+
+/// Angle of a spiral arm of wound 0 at log-radius `lr` (`ln(rho / pull radius)`). More negative `lr` (closer in) sits at a
+/// larger angle, ahead of the clockwise flow, so the outer arm trails.
+#[cfg(test)]
+pub fn disc_arm_angle(lr: f32) -> f32 {
+    -1.9 * lr
+}
+
+/// The horizon ring (and its glow) lies at `part` along the view ray. A scene surface at `scene`, both distances from the
+/// camera, hides it when the surface is closer. The volume shader uses this as `t_ring < scene_t`.
+#[cfg(test)]
+pub fn nearer_hides_the_ring(part: f32, scene: f32) -> bool {
+    scene < part
 }
 
 pub fn parse(v: &Value) -> Option<BlackHoles> {
     v.is_object().then(|| {
         let d = &v["disc"];
         let inner = num(&d["inner"], 0.3).clamp(0.0, 0.95);
+        let p = &d["particles"];
         BlackHoles {
             horizon: num(&v["horizon"], 0.25).clamp(0.0, 0.95),
             ring: num(&v["ring"], 0.012).clamp(0.0, 0.2),
@@ -140,6 +195,14 @@ pub fn parse(v: &Value) -> Option<BlackHoles> {
                 outer: num(&d["outer"], 0.62).clamp(inner + 0.01, 1.0),
                 spin: num(&d["spin"], 0.08),
                 brightness: num(&d["brightness"], 2.0).max(0.0),
+                sharpness: num(&d["sharpness"], 1.0).clamp(0.25, 4.0),
+                detail: num(&d["detail"], 1.0).clamp(0.25, 4.0),
+                particles: DiscParticles {
+                    count: num(&p["count"], 0.0).clamp(0.0, 64.0),
+                    size: num(&p["size"], 0.008).clamp(0.001, 0.05),
+                    brightness: num(&p["brightness"], 1.0).clamp(0.0, 8.0),
+                },
+                annulus: d.get("inner").is_some() || d.get("outer").is_some(),
             },
             glow: num(&v["glow"], 0.4).max(0.0),
             drop: num(&v["drop"], 0.02).clamp(0.0, 0.5),
@@ -149,7 +212,8 @@ pub fn parse(v: &Value) -> Option<BlackHoles> {
             depth: num(&v["funnel"]["depth"], 0.0).clamp(0.0, 3.0),
             throat: num(&v["funnel"]["throat"], 0.06).clamp(0.01, 0.5),
             rim: rgb(&v["funnel"]["rim"]).unwrap_or(Vec3::new(0.3, 0.18, 0.65)).max(Vec3::ZERO),
-            volume: v["volume"].is_object().then(|| (num(&v["volume"]["thickness"], 0.14).clamp(0.02, 0.5), num(&v["volume"]["steps"], 32.0).clamp(8.0, 96.0))),
+            volume: v["volume"].is_object().then(|| (num(&v["volume"]["thickness"], 0.14).clamp(0.005, 0.5), num(&v["volume"]["steps"], 32.0).clamp(8.0, 96.0))),
+            opacity: num(&v["volume"]["opacity"], 0.0).clamp(0.0, 1.0),
         }
     })
 }
@@ -159,18 +223,21 @@ pub fn parse(v: &Value) -> Option<BlackHoles> {
 pub struct HoleUniform {
     /// xyz: the hole's centre (world), w: the pull radius
     pub centre: Vec4,
-    /// x: horizon radius (world units), y: the kill core's radius, z: ring thickness (world units)
+    /// x: horizon radius (world units), y: the kill core's radius, z: ring thickness (world units), w: `disc.sharpness` (volume)
     pub shape: Vec4,
     /// x: disc inner radius, y: outer radius (world units), z: spin (turns a second), w: brightness
     pub disc: Vec4,
     /// rgb: the disc's cooler colour
     pub color: Vec4,
-    /// x: swallow flash 0..1, y: glow (the clock is the frame data's, `frame.rs`)
+    /// x: swallow flash 0..1, y: glow, z: `volume.opacity`, w: `disc.detail` (the clock is the frame data's, `frame.rs`)
     pub params: Vec4,
-    /// x: the funnel's depth, y: its throat radius, z: how far under the plane its rim lies (world units; x = 0: flat)
+    /// x: the funnel's depth, y: its throat radius, z: how far under the plane its rim lies (world units; x = 0: flat).
+    /// On a volume, x is the box's half height, y the step count, z the gas half-thickness, w the vertical shift.
     pub funnel: Vec4,
     /// rgb: the outer water's colour
     pub rim: Vec4,
+    /// Not retail: x `disc.particles.count`, y mote radius (world units), z mote brightness, w 1 when the volume annulus is on.
+    pub motes: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Default)]
@@ -228,13 +295,20 @@ impl BlackHoles {
         let r = pull.radius;
         HoleUniform {
             centre: centre.extend(r),
-            shape: Vec4::new(self.horizon * r, pull.core(), self.ring * r, 0.0),
+            shape: Vec4::new(self.horizon * r, pull.core(), self.ring * r, self.disc.sharpness),
             disc: Vec4::new(self.disc.inner * r, self.disc.outer * r, self.disc.spin, self.disc.brightness),
             color: self.disc.color.extend(0.0),
-            params: Vec4::new(flash, self.glow, 0.0, 0.0),
+            params: Vec4::new(flash, self.glow, self.opacity, self.disc.detail),
             funnel: Vec4::new(self.depth * r, self.throat * r, self.drop * r, 0.0),
             rim: self.rim.extend(0.0),
+            motes: Vec4::new(self.disc.particles.count, self.disc.particles.size * r, self.disc.particles.brightness, if self.disc.annulus { 1.0 } else { 0.0 }),
         }
+    }
+
+    /// How far the volume box is lowered. Zero unless `disc.sharpness` leaves 1, so a profile that does not sharpen the disc
+    /// keeps the volume on the hole's plane. The flat disc is always lowered by `drop`, sharpened or not.
+    fn volume_shift(&self, pull: &Pull) -> f32 {
+        if (self.disc.sharpness - 1.0).abs() <= 1.0e-4 { 0.0 } else { self.drop * pull.radius }
     }
 
     /// Where the hole's bent sky and shadow are centred: down at the bottom of the whirlpool's throat (the hole itself when flat).
@@ -245,10 +319,11 @@ impl BlackHoles {
         centre - Vec3::Y * ((self.depth + self.drop) * pull.radius)
     }
 
-    /// The radius of the hole's round shadow and of the bending around it: the kill core for a flat hole, the throat for a
-    /// whirlpool (whose throat is already black, so the shadow is only the point everything falls toward).
+    /// The radius of the hole's round shadow and of the bending around it: the visual horizon for a flat hole (the kill core
+    /// when `horizon` is left at 0.25), the throat for a whirlpool (whose throat is already black, so the shadow is only the
+    /// point everything falls toward).
     pub fn shadow_core(&self, pull: &Pull) -> f32 {
-        if self.depth > 0.0 { self.throat * pull.radius } else { pull.core() }
+        if self.depth > 0.0 { self.throat * pull.radius } else { self.horizon * pull.radius }
     }
 }
 
@@ -446,7 +521,9 @@ impl MaterialExtension for HoleVolumeGas {
         _: &MeshVertexBufferLayoutRef,
         _: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        // the shader ends its own rays at the scene's depth (and at the ball), so the box's back faces take no depth test and write none
+        // the box's back face is behind everything inside it, so a hardware depth test would hide gas that is in front of a
+        // ship inside the box. The shader depth-tests the march, the ball and the ring against the prepass instead (`scene_t`
+        // in blackhole_volume.wesl) and writes no depth of its own.
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
             depth.depth_write_enabled = Some(false);
             depth.depth_compare = Some(bevy::render::render_resource::CompareFunction::Always);
@@ -460,15 +537,17 @@ pub type HoleVolumeMaterial = ExtendedMaterial<StandardMaterial, HoleVolumeGas>;
 impl BlackHoles {
     fn volume_uniform(&self, centre: Vec3, pull: &Pull, flash: f32) -> HoleUniform {
         let (thickness, steps) = self.volume.unwrap_or((0.14, 32.0));
-        let mut u = self.uniform(centre, pull, flash);
-        u.funnel = Vec4::new(box_half_height(thickness, pull), steps, thickness * pull.radius, 0.0);
+        let shift = self.volume_shift(pull);
+        let mut u = self.uniform(centre - Vec3::Y * shift, pull, flash);
+        u.funnel = Vec4::new(box_half_height(thickness, self.horizon, pull), steps, thickness * pull.radius, shift);
         u
     }
 }
 
-/// The box's half height: the gas's thickness at the rim, never less than the black ball.
-fn box_half_height(thickness: f32, pull: &Pull) -> f32 {
-    (thickness * pull.radius).max(pull.core() * 1.1)
+/// The box's half height: the gas's thickness at the rim, never less than the drawn horizon or the kill core (so a profile
+/// that leaves `horizon` at 0.25 keeps the earlier box).
+fn box_half_height(thickness: f32, horizon: f32, pull: &Pull) -> f32 {
+    (thickness * pull.radius).max(horizon * pull.radius * 1.1).max(pull.core() * 1.1)
 }
 
 /// Gives every hole of a profile with `volume` its gas box, once (in place of the flat disc).
@@ -488,12 +567,13 @@ fn spawn_volumes(
             StandardMaterial { unlit: true, cull_mode: Some(bevy::render::render_resource::Face::Front), double_sided: false, alpha_mode: AlphaMode::Premultiplied, ..default() };
         let material =
             materials.add(HoleVolumeMaterial { base, extension: HoleVolumeGas { u: b.volume_uniform(at.translation(), pull, 0.0), frame: default(), noise: noise.0.clone() } });
-        let size = Vec3::new(2.0 * pull.radius, 2.0 * box_half_height(thickness, pull), 2.0 * pull.radius) * 1.02;
+        let size = Vec3::new(2.0 * pull.radius, 2.0 * box_half_height(thickness, b.horizon, pull), 2.0 * pull.radius) * 1.02;
+        let shift = b.volume_shift(pull);
         commands.entity(e).insert(HoleLook).with_child((
             HoleDisc { flash: 0.0, shown: 0.0 },
             Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
             MeshMaterial3d(material),
-            Transform::from_scale(size),
+            Transform::from_translation(Vec3::new(0.0, -shift, 0.0)).with_scale(size),
             Visibility::Visible,
             bevy::camera::visibility::NoFrustumCulling,
             bevy::light::NotShadowCaster,

@@ -69,7 +69,7 @@ pub const ROLL_RATE: f32 = 0.06;
 
 /// The player a ship fights for: its index in the battle's alliance table (`alliance::Alliances`), 0 the human's. Whether two
 /// sides fight is the table's answer alone; `Side::Enemy` is the first computer player.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub struct Side(pub u8);
 
 #[allow(non_upper_case_globals)]
@@ -82,7 +82,8 @@ impl Side {
 pub const DEFAULT_SHIP: &str = "Ship_Navy_Cutter";
 
 #[derive(Component, Clone, PartialEq)]
-#[require(TargetSlot)]
+#[require(TargetSlot, campaign::MissionShip, crate::field::FieldVelocity)]
+#[component(on_insert = crate::border::take_world)]
 pub struct Ship {
     pub class: usize,
     pub side: Side,
@@ -91,17 +92,18 @@ pub struct Ship {
     pub ang_vel: f32,
     pub order: EngineOrder,
     pub waypoints: Vec<Vec3>,
-    pub goal: Option<f32>,     // AI: heading to hold when there are no waypoints
-    pub cap: f32,              // script 'Max Throttle Percent': fraction of the ordered speed the ship may use
-    pub throttle: Option<f32>, // continuous command/captain speed fraction, independent of script cap
-    pub sail_energy: f32,      // nebula drain, separate from permanent sail damage
-    pub crew_speed: f32,       // engineers' factor on top speed (crew_arms::skill_factor)
-    pub crew_turn: f32,        // helmsman's factor on rudder torque
-    pub net: f32,              // energy nets on the hull: product of (1 - dissipated) over the active nets; 1.0 = free
-    pub avoid: f32,            // speed fraction with land close ahead (collision::contact_slow, AI ships only); 1.0 = clear
-    pub helm: Helm,            // rudder and torque boost as last set by the steer-to-point routine, held between its runs
-    pub towed: bool,           // on the end of a tow cable (rules `Tow Ship`): its engines are idle (exhaust)
-    pub tow_mass: f32,         // mass of the ship this one tows (0 = none): thrust works on both hulls
+    pub goal: Option<f32>,         // AI: heading to hold when there are no waypoints
+    pub cap: f32,                  // script 'Max Throttle Percent': fraction of the ordered speed the ship may use
+    pub throttle: Option<f32>,     // continuous command/captain speed fraction, independent of script cap
+    pub sail_energy: f32,          // nebula drain, separate from permanent sail damage
+    pub crew_speed: f32,           // engineers' factor on top speed (crew_arms::skill_factor)
+    pub crew_turn: f32,            // helmsman's factor on rudder torque
+    pub net: f32,                  // energy nets on the hull: product of (1 - dissipated) over the active nets; 1.0 = free
+    pub avoid: f32,                // speed fraction with land close ahead (collision::contact_slow, AI ships only); 1.0 = clear
+    pub helm: Helm,                // rudder and torque boost as last set by the steer-to-point routine, held between its runs
+    pub towed: bool,               // on the end of a tow cable (rules `Tow Ship`): its engines are idle (exhaust)
+    pub tow_mass: f32,             // mass of the ship this one tows (0 = none): thrust works on both hulls
+    pub zone: crate::border::Zone, // the border zone its waypoints are clamped to when given (`set_course`)
 }
 
 /// The original runs its steer-to-point law once per think (`THINK_SECS`) and keeps the rudder between runs; the physics still
@@ -140,7 +142,22 @@ impl Ship {
             helm: Helm::default(),
             towed: false,
             tow_mass: 0.0,
+            zone: default(),
         }
+    }
+
+    /// Gives the ship a new course from `pos`: every waypoint is clamped to its border zone as it is given (`border::Zone::clamp`).
+    /// The one way a course is set, except a fleet follower's formation slot (`follow_station`), which skips the clamp.
+    pub fn set_course(&mut self, pos: Vec3, points: impl IntoIterator<Item = Vec3>) {
+        self.waypoints = points.into_iter().map(|p| self.zone.clamp(pos, p)).collect();
+    }
+
+    /// Adds one waypoint, clamped as `set_course`, at `index` of the course (the end: an appended move order; the front: the collision
+    /// avoider's detour). Returns the point stored.
+    pub fn add_waypoint(&mut self, pos: Vec3, index: usize, p: Vec3) -> Vec3 {
+        let p = self.zone.clamp(pos, p);
+        self.waypoints.insert(index.min(self.waypoints.len()), p);
+        p
     }
 
     /// Drops the course and heading goal and orders a stop (the speed bleeds off on its own).
@@ -159,6 +176,17 @@ impl Ship {
     /// The commanded share of Ahead Full: 0 at All Stop (or a throttle of 0), otherwise the throttle or the order's fraction.
     pub fn ordered(&self) -> f32 {
         if self.order == EngineOrder::Stop { 0.0 } else { self.throttle.unwrap_or(self.order.fraction()) }
+    }
+
+    /// Sets the current throttle to `share` of the top speed (clamped to 0..1), what 'Set Group Throttle Percent' does: `ordered` is
+    /// the share, and 0 stops the ship without ending its course or its engine order. A stopped ship given a share above 0 sails (its
+    /// order becomes Full); a share of 0 never starts one. The share stands until the ship's captain, its path or its player sets another.
+    pub fn set_throttle(&mut self, share: f32) {
+        let share = share.clamp(0.0, 1.0);
+        self.throttle = Some(share);
+        if share > 0.0 && self.order == EngineOrder::Stop {
+            self.order = EngineOrder::Full;
+        }
     }
 }
 
@@ -182,9 +210,33 @@ fn command_ship_removed(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::e
     }
 }
 
-/// 'AI_LOCK_POSITION' (right-click menu Hold): the ship's captain keeps it where it is; it still fires.
+/// 'AI_LOCK_POSITION': the ship's one hold, set by the right-click menu's Hold or by the rules' 'Set Group/Unit Hold Position'
+/// (`set_hold`, `hold_stop`). The ship stays where it is (it is halted every frame, `fleet_follow`); it still fires.
 #[derive(Component)]
 pub struct HoldPosition;
+
+/// What setting the hold does to the controls, the menu's and the rules' alike: rudder and throttle go to zero and the order ends
+/// (the course and heading goal, a captain's destination, a script's follow order). The caller sets the `HoldPosition` marker.
+pub fn hold_stop(ship: &mut Ship, pilot: Option<&mut FleetPilot>, mission: &mut campaign::MissionShip) {
+    ship.stand_still();
+    if let Some(p) = pilot {
+        p.hold_position();
+    }
+    mission.follow = None;
+}
+
+/// Sets (`on`: `hold_stop` and the marker) or clears the hold of ship `e`.
+pub fn set_hold(world: &mut World, e: Entity, on: bool) {
+    let Ok(mut ent) = world.get_entity_mut(e) else { return };
+    if !on {
+        ent.remove::<HoldPosition>();
+        return;
+    }
+    ent.insert(HoldPosition);
+    if let Ok((mut ship, pilot, mut mission)) = world.query::<(&mut Ship, Option<&mut FleetPilot>, &mut campaign::MissionShip)>().get_mut(world, e) {
+        hold_stop(&mut ship, pilot.map(Mut::into_inner), &mut mission);
+    }
+}
 
 /// A move, dock, tow or board order ends a hold (any other order, an attack among them, leaves it).
 pub fn release_hold(commands: &mut Commands, e: Entity) {
@@ -199,10 +251,6 @@ pub use crate::geom::angdiff;
 
 pub type CaptainBusy = Or<(With<docking::Docker>, With<docking::Tower>, With<boarding::GrappleOrder>, With<boarding::Grapple>, With<boarding::Boarding>)>;
 
-/// Speed factor (`Ship::crew_speed`) of computer skirmish ships: retail Carrack and Barque ran in at exactly 1.267 x their
-/// Emergency Speed. A retail save of such a Carrack holds engineer and navigator factor 1.425, our uncrewed Cutter 1.125, and
-/// 1.425 / 1.125 = 1.267 (docs/re/crew.md).
-pub const COMPUTER_CREW: f32 = 1.267;
 /// The original's computer helm: while the course point is at least this far off the bow, the ship's rudder
 /// torque rises linearly from x1 to x4 at 180°. Human-captained ships never get it.
 const AI_BOOST_FROM: f32 = 11.25 * PI / 180.0;
@@ -241,7 +289,7 @@ impl Explore {
     }
 }
 
-/// Near a black hole or damaging nebula (`holes`: centre, radius) a captain turns straight away from it: the heading to take.
+/// Near a black hole or a nebula object (`holes`: centre, radius) a captain turns straight away from it: the heading to take.
 pub fn flee(holes: &[(Vec3, f32)], pos: Vec3) -> Option<f32> {
     holes.iter().find(|(c, r)| Vec2::new(pos.x - c.x, pos.z - c.z).length() < r + HOLE_MARGIN).map(|(c, _)| {
         let d = pos - *c;
@@ -249,7 +297,7 @@ pub fn flee(holes: &[(Vec3, f32)], pos: Vec3) -> Option<f32> {
     })
 }
 
-/// Areas captains keep out of, as (centre, radius) for `flee`: black holes and damaging nebulae.
+/// Areas captains keep out of, as (centre, radius) for `flee`: black holes and every nebula's unit sphere (`nebula::avoid_spheres`).
 pub fn hole_list(
     holes: &Query<(&Transform, &crate::blackhole::Pull), Without<Ship>>,
     storms: Option<&crate::nebula::Storms>,
@@ -257,7 +305,7 @@ pub fn hole_list(
 ) -> Vec<(Vec3, f32)> {
     let mut out: Vec<(Vec3, f32)> = holes.iter().map(|(t, p)| (t.translation, p.radius)).collect();
     if let (Some(storms), Some(shift)) = (storms, shift) {
-        out.extend(crate::nebula::storm_circles(storms, shift));
+        out.extend(crate::nebula::avoid_spheres(storms, shift));
     }
     out
 }
@@ -294,8 +342,8 @@ impl ThinkClock {
 /// Seconds a computer captain keeps its target before choosing again (the original's target-selection timer).
 pub const RESELECT_SECS: f32 = 6.0;
 /// A ship's one target slot (#369 phase 2 step C; the original keeps one per ship: procyon-re `evidence/ai-captain/`, stage 2
-/// Read). The captain picks the nearest hostile ship in sight, again every `RESELECT_SECS` or as soon as the old one is gone or
-/// out of sight (docs/re/movement.md). Steering, fire (`combat::gunnery`) and boarding (`boarding::ai_boarding`) all follow it.
+/// Read). The captain picks the nearest hostile ship in its own scan range, again every `RESELECT_SECS` or as soon as the old one
+/// is gone (docs/re/movement.md). Steering, fire (`combat::gunnery`) and boarding (`boarding::ai_boarding`) all follow it.
 /// Every ship has one (`Ship` requires it); empty while it holds no target.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct TargetSlot(pub Option<Held>);
@@ -378,22 +426,38 @@ pub(crate) fn stance_pick(stance: crate::rules::Stance, campaign: bool, seen: &[
     }
 }
 
-/// Whether a target or dock is in reach: in a campaign (a mission is loaded) only within the ship's scan range (`in_scan`), in a
-/// skirmish at any range.
+/// A captain of player `me` whose scan found nothing adopts a target (#954): the held target of the first ship of its own fleet whose
+/// held target is hostile to that ship, dropped when not `valid` for the captain (friendly or sinking). Holding nothing still, it walks
+/// the other players in index order (PROVISIONAL: the side number, as `cloak::observers`), and for each one `mutual`ly allied with
+/// `me` that has such a ship adopts that target the same way; the walk does not stop, so the last such player's target is kept.
+/// `ships`: (owner, the held target if hostile to that ship) for every other ship afloat, in spawn order.
+pub(crate) fn adopt(me: Side, ships: impl Iterator<Item = (Side, Option<Entity>)>, mutual: impl Fn(Side, Side) -> bool, valid: impl Fn(Entity) -> bool) -> Option<Entity> {
+    // The first qualifying ship of each player.
+    let mut firsts: std::collections::BTreeMap<Side, Entity> = default();
+    for (owner, held) in ships {
+        if let Some(t) = held {
+            firsts.entry(owner).or_insert(t);
+        }
+    }
+    let own = firsts.get(&me).copied().filter(|t| valid(*t));
+    own.or_else(|| firsts.iter().filter(|(p, _)| **p != me && mutual(me, **p)).last().and_then(|(_, t)| Some(*t).filter(|t| valid(*t))))
+}
+
+/// Whether a target or dock is in reach: on a campaign map (`scenario::Battle`) only within the ship's scan range (`in_scan`),
+/// otherwise at any range.
 pub fn in_reach(campaign: bool, in_scan: impl FnOnce() -> bool) -> bool {
     !campaign || in_scan()
 }
 
 /// The computer captain, one for skirmish and missions (docs/re/movement.md "Computer captains"): every think (16 ticks,
-/// docs/re/tick.md) the target is the nearer of the nearest hostile ship in sight and the nearest hostile base (at any range in a
-/// skirmish, within scan range in a campaign), re-chosen after `RESELECT_SECS` only while the ship's "AI can override" flag is set;
-/// failing both, a fleet mate's or an ally's target. An explicit order names a target that cannot be overridden (`choose_target`;
+/// docs/re/tick.md) the target is the nearer of the nearest hostile ship in its own scan range and the nearest hostile base (within scan range on a
+/// campaign map, at any range otherwise: `in_reach`), re-chosen after `RESELECT_SECS` only while the ship's "AI can override" flag is set;
+/// failing both, a fleet mate's or an allied player's target (`adopt`). An explicit order names a target that cannot be overridden (`choose_target`;
 /// nearly all ships in the retail saved games have the flag set: their captains chose their targets). The attack itself is `attack`. With no target a skirmish computer ship explores (`Explore`); a mission
-/// ship keeps its scripted course (PROVISIONAL: today's behaviour). The rules' scripted layer (`rules::mission_ai`: tows, border
-/// leash, follow orders, path ends) runs after this and wins. The player ship only uses this in demo (--shot) mode as an autopilot.
+/// ship keeps its scripted course (PROVISIONAL: today's behaviour). The rules' scripted layer (`rules::mission_ai`: tows,
+/// follow orders, path ends) runs after this and wins. The player ship only uses this in demo (--shot) mode as an autopilot.
 pub fn ai(
     cfg: Res<Config>,
-    mission: Option<Res<campaign::Mission>>,
     mut ships: Query<(Entity, &Transform, &mut Ship, &Health, Has<crate::commands::Commander>, Option<&FleetPilot>, Option<&FleetMember>, Option<&combat::GunStates>)>,
     busy: Query<(), CaptainBusy>,
     sensors: Res<crate::environment::Sensors>,
@@ -408,7 +472,7 @@ pub fn ai(
         Query<(Option<&docking::Docker>, Option<&docking::Tower>, Option<&boarding::GrappleOrder>, Option<&boarding::Boarding>)>,
     ),
     (lib, fleets, mut rng, scans): (Res<combat::Library>, Res<Fleets>, ResMut<combat::SimRng>, Query<&crate::environment::ScanFactor>),
-    bases: Query<(Entity, &Transform, Option<&combat::BaseSide>, &Health, &combat::ArmedBase, Option<&campaign::MissionBase>)>,
+    bases: Query<(Entity, &Transform, &Health, &combat::ArmedBase, Option<&campaign::MissionBase>)>,
     mut scripted: Query<&mut campaign::MissionShip>,
     (dying, cloaks, table, rocks): (
         Query<(), With<combat::Sinking>>,
@@ -416,30 +480,44 @@ pub fn ai(
         crate::alliance::Hostility,
         Query<(&Transform, &combat::Asteroid), Without<Ship>>,
     ),
-    (dragons, mut latched, players): (
+    (dragons, mut latched, players, battle, run): (
         Query<(Entity, &Transform, &crate::environment::SpaceAnimal, &crate::dragons::Dragon), Without<Ship>>,
         Local<std::collections::HashSet<Entity>>,
         Option<Res<crate::commands::Players>>,
+        Option<Res<crate::scenario::Battle>>,
+        Option<Res<crate::campaign::CampaignRun>>,
     ),
 ) {
     if start.is_new() {
         (*explore, *breakoffs, *clocks, *courses, *latched) = Default::default();
     }
     let mut targets = CaptainTargets(slots.iter().filter_map(|(e, s)| s.0.map(|h| (e, (h.target, h.age, h.aim, h.can_override)))).collect());
-    let campaign = mission.is_some();
+    // A campaign run's human ship is the dev autopilot's (`smoke::autopilot::drive`), never the demo captain's.
+    let autopiloted = run.is_some();
     // Scripted ships: hidden ones and dummies wait for the script; one following a group takes a target but no course from the captain.
     let left_to_script = |m: &campaign::MissionShip| !m.visible || m.stance == crate::rules::Stance::Dummy;
     let holes = hole_list(&holes, storms.0.as_deref(), storms.1.as_deref());
     let now = time.elapsed_secs();
-    // (entity, position, side, afloat, radius, fleet, the aim point seen from a position, its ordered or aimed target, visible)
-    type Snap = (Entity, Vec3, Side, bool, f32, Option<crate::names::Owner>, (Transform, usize, Vec<f32>), Option<Entity>, bool);
+    // (entity, position, the relation test's party, afloat, radius, fleet, the aim point seen from a position, its ordered or aimed
+    // target, script-visible)
+    type Snap = (Entity, Vec3, crate::alliance::Party, bool, f32, Option<Side>, (Transform, usize, Vec<f32>), Option<Entity>, bool);
     // In spawn order: a ship adopts the first fleet mate's or ally's target in this list, which must not follow query order (#369 section 3).
     let snap: Vec<Snap> = crate::scenario::in_spawn_order(&spawn_order, ships.iter(), |x| x.0)
         .into_iter()
         .map(|(e, t, s, h, _, _, m, _)| {
             let aimed = targets.of(e);
-            let visible = !scripted.get(e).is_ok_and(|m| !m.visible) && !cloaks.get(e).is_ok_and(|c| c.state == crate::cloak::State::Full);
-            (e, t.translation, s.side, !h.destroyed, lib.classes[s.class].radius, m.map(|m| m.0.clone()), (*t, s.class, h.sections.clone()), aimed, visible)
+            let visible = !scripted.get(e).is_ok_and(|m| !m.visible);
+            (
+                e,
+                t.translation,
+                crate::alliance::Party::ship(s, &lib),
+                !h.destroyed,
+                lib.classes[s.class].radius,
+                m.map(|_| s.side),
+                (*t, s.class, h.sections.clone()),
+                aimed,
+                visible,
+            )
         })
         .collect();
     breakoffs.retain(|e, _| snap.iter().any(|f| f.0 == *e));
@@ -450,12 +528,12 @@ pub fn ai(
         // Between thinks the ship keeps the course, speed order and target of its last think.
         let clock = clocks.entry(e).or_insert_with(|| ThinkClock::new(now, key.0 as usize));
         let Some(dt) = clock.due(now) else { continue };
-        // The ship the human steers is not the captain's, except as the demo autopilot of a skirmish screenshot run (in a mission, its
+        // The ship the human steers is not the captain's, except as the demo autopilot of a screenshot run outside a campaign run (in one, its
         // cutscenes included, never). Every other ship of the human's fleet (a Captain_Human ship too) is captained with its own stance
         // but never explores and never docks for repair on its own (PROVISIONAL). A ship that was just sunk has left its fleet and is
         // computer-run, whoever steered it (docs/re/effects.md "Death drive").
         let sinking = dying.contains(e);
-        let demo = me && !campaign && cfg.shot.is_some() && cfg.script != Some(crate::smoke::Script::Fleet);
+        let demo = me && !autopiloted && cfg.shot.is_some() && cfg.script != Some(crate::smoke::Script::Fleet);
         let steered = me && !sinking && !demo;
         let human = !sinking && !demo && (is_human_ship(s.side, member, players.as_deref(), Some(&fleets)) || scripted.get(e).is_ok_and(|m| m.human));
         let script = scripted.get(e).ok().map(|m| (m.ordered, m.ram, m.follow.is_some()));
@@ -490,31 +568,52 @@ pub fn ai(
         }
         // What it could pick: hostile ships and dragons, and hostile bases. Armed volcano islands fire
         // on everyone but are no base to go for (retail Diablo Strait: the computer came for our ships).
-        let island = |b: &combat::ArmedBase| lib.classes[b.class].name.starts_with("Island_");
-        type Base<'a> = (Entity, &'a Transform, Option<&'a combat::BaseSide>, &'a Health, &'a combat::ArmedBase, Option<&'a campaign::MissionBase>);
-        let hostile_base = |b: &Base| table.base_side(b.5, b.2).is_some_and(|o| table.hostile(o, s.side)) && !b.3.destroyed && !island(b.4);
-        let dragon = |t: Entity| dragons.get(t).ok().filter(|d| d.2.visible && d.3.hp > 0.0 && table.hostile(table.side_or_neutral(&d.2.owner), s.side));
+        let island = |b: &combat::ArmedBase| lib.classes[b.class].kind.kind == crate::scenario::SceneryKind::Island;
+        type Base<'a> = (Entity, &'a Transform, &'a Health, &'a combat::ArmedBase, Option<&'a campaign::MissionBase>);
+        let us = crate::alliance::Party::ship(&s, &lib);
+        // A lifeboat keeps its owner (#940) but is captained as before, when every boat was the human's: it never explores, rams or
+        // adopts a target (the relation test already makes every ship, base and dragon its friend).
+        let human = human || us.lifeboat;
+        let hostile_base = |b: &Base| b.4.is_some_and(|o| table.hostile(o.side, us)) && !b.2.destroyed && !island(b.3);
+        let dragon = |t: Entity| dragons.get(t).ok().filter(|d| d.2.visible && table.hostile(table.side_or_neutral(&d.2.owner), us));
         let rock = |t: Entity| rocks.get(t).ok().filter(|r| r.1.hp > 0.0); // a rock the script ordered attacked ('attack Asteroid Belt')
-        let seen = |at: Vec3, t, base, targets_me| Seen { e: t, dist: at.distance(tf.translation), base, in_scan: sensors.in_scan(e, t), targets_me };
-        let mut options: Vec<Seen> =
-            snap.iter().filter(|f| f.0 != e && table.hostile(f.2, s.side) && f.3).map(|f| seen(f.1, f.0, false, f.8 && (targets.of(f.0) == Some(e) || f.7 == Some(e)))).collect();
-        options.extend(dragons.iter().filter(|d| dragon(d.0).is_some()).map(|d| seen(d.1.translation, d.0, false, d.3.target() == Some(e))));
-        options.extend(bases.iter().filter(|b| hostile_base(b)).map(|b| seen(b.1.translation, b.0, true, false)));
-        let valid = |t: Entity| {
-            snap.iter().any(|f| f.0 == t && table.hostile(f.2, s.side) && f.3) || bases.get(t).is_ok_and(|b| hostile_base(&b)) || dragon(t).is_some() || rock(t).is_some()
+        // A fully cloaked ship is seen (and so attacks visibly) only by a side in its list (`cloak::Cloak::known`).
+        let hidden = |t: Entity| cloaks.get(t).is_ok_and(|c| c.hidden_from(s.side));
+        // Nearest by surface distance (bounding spheres, `geom::surface_distance`); in reach by its own scan range only (`Sensors::in_scan`).
+        let dist = |t: Entity, at: Vec3| match (sensors.sphere(e), sensors.sphere(t)) {
+            (Some(a), Some(b)) => crate::geom::surface_distance(a, b),
+            _ => at.distance(tf.translation),
         };
+        let seen = |at: Vec3, t, base, targets_me| Seen { e: t, dist: dist(t, at), base, in_scan: sensors.in_scan(e, t), targets_me };
+        let mut options: Vec<Seen> = snap
+            .iter()
+            .filter(|f| f.0 != e && table.hostile(f.2, us) && f.3)
+            .map(|f| seen(f.1, f.0, false, f.8 && !hidden(f.0) && (targets.of(f.0) == Some(e) || f.7 == Some(e))))
+            .collect();
+        options.extend(dragons.iter().filter(|d| dragon(d.0).is_some()).map(|d| seen(d.1.translation, d.0, false, d.3.target() == Some(e))));
+        // A base a rule hid is no candidate, at any range (`Sensors::hidden`).
+        options.extend(bases.iter().filter(|b| hostile_base(b) && !sensors.hidden(b.0)).map(|b| seen(b.1.translation, b.0, true, false)));
+        let valid =
+            |t: Entity| snap.iter().any(|f| f.0 == t && table.hostile(f.2, us) && f.3) || bases.get(t).is_ok_and(|b| hostile_base(&b)) || dragon(t).is_some() || rock(t).is_some();
         let stance = scripted.get(e).map_or(crate::rules::Stance::Aggressive, |m| m.stance);
         let aggressive = stance == crate::rules::Stance::Aggressive;
-        let mut chosen = choose_target(targets.0.get(&e).map(|t| (t.0, t.1, t.3)), explicit, stance_pick(stance, campaign, &options), valid);
+        let pick = stance_pick(stance, crate::scenario::Battle::campaign(battle.as_deref()), &options);
+        let mut chosen = choose_target(targets.0.get(&e).map(|t| (t.0, t.1, t.3)), explicit, pick, valid);
         // An order whose target is gone or not hostile is dropped: the ship then picks, adopts or explores as one without orders.
         let explicit = explicit.filter(|t| valid(*t));
-        // Nothing found: an Aggressive ship takes a fleet mate's target, else an allied ship's (same side, another fleet).
-        if chosen.is_none() && aggressive && explicit.is_none() {
-            let fleet = member.map(|m| m.0.as_str());
-            let adopt = |same_fleet: bool| {
-                snap.iter().filter(|f| f.0 != e && f.3 && table.allied(f.2, s.side) && (f.5.as_deref() == fleet) == same_fleet).find_map(|f| targets.of(f.0).filter(|t| valid(*t)))
+        // Nothing in range: an Aggressive ship adopts a fleet mate's target, else an allied player's (`adopt`).
+        if chosen.is_none() && aggressive && explicit.is_none() && !us.lifeboat {
+            let party = |t: Entity| {
+                snap.iter()
+                    .find(|f| f.0 == t)
+                    .map(|f| f.2)
+                    .or_else(|| bases.get(t).ok().and_then(|b| b.4).map(|b| b.side.into()))
+                    .or_else(|| dragons.get(t).ok().map(|d| table.side_or_neutral(&d.2.owner).into()))
             };
-            chosen = adopt(true).or_else(|| adopt(false)).map(|t| (t, false, true));
+            // A rock the script ordered attacked has no owner: it counts as hostile to whoever holds it.
+            let held_hostile = |f: &Snap, t: Entity| party(t).map_or(rock(t).is_some(), |p| table.hostile(f.2, p));
+            let fleets = snap.iter().filter(|f| f.0 != e && f.3).map(|f| (f.2.side, targets.of(f.0).filter(|t| held_hostile(f, *t))));
+            chosen = adopt(s.side, fleets, |a, b| table.offered(a, b) && table.offered(b, a), valid).map(|t| (t, false, true));
         }
         // An Aggressive ship with no working gun and nothing else to attack rams the nearest hostile ship at any range (PROVISIONAL).
         let gunless = attack::plan(&lib, &lib.classes[s.class], h, guns).is_none_or(|p| p.0 == attack::Routine::Ram);
@@ -528,7 +627,7 @@ pub fn ai(
             }
             Some((t, false, can)) => {
                 let aim = snap.iter().find(|f| f.0 == t).map(|f| attack::aim_local(&lib.classes[f.6.1].sections, &f.6.2, &f.6.0, tf.translation, false));
-                let aim = aim.or_else(|| bases.get(t).ok().map(|b| attack::aim_local(&lib.classes[b.4.class].sections, &b.3.sections, b.1, tf.translation, true)));
+                let aim = aim.or_else(|| bases.get(t).ok().map(|b| attack::aim_local(&lib.classes[b.3.class].sections, &b.2.sections, b.1, tf.translation, true)));
                 targets.0.insert(e, (t, 0.0, Some(aim.unwrap_or(Vec3::ZERO)), can));
             }
             None => _ = targets.0.remove(&e),
@@ -542,7 +641,7 @@ pub fn ai(
                     bases
                         .get(t)
                         .ok()
-                        .map(|b| (b.1.translation, lib.classes[b.4.class].radius, true, attack::aim(&lib.classes[b.4.class].sections, &b.3.sections, b.1, tf.translation, true)))
+                        .map(|b| (b.1.translation, lib.classes[b.3.class].radius, true, attack::aim(&lib.classes[b.3.class].sections, &b.2.sections, b.1, tf.translation, true)))
                 })
                 .or_else(|| rock(t).map(|r| (r.0.translation, r.1.radius, false, r.0.translation)))
                 .or_else(|| dragon(t).map(|d| (d.1.translation, d.2.radius, false, d.1.translation)))
@@ -550,7 +649,9 @@ pub fn ai(
         let class = &lib.classes[s.class];
         let scan = class.sight * scans.get(e).map_or(1.0, |f| f.0);
         let explore_now = |s: &mut Ship, explore: &mut Explore, rng: &mut combat::SimRng| {
-            (s.waypoints, s.goal, s.order) = (vec![explore.goal(&cfg, e, tf.translation, scan, &mut rng.explore)], None, EngineOrder::Emergency);
+            let goal = explore.goal(&cfg, e, tf.translation, scan, &mut rng.explore);
+            s.set_course(tf.translation, [goal]);
+            (s.goal, s.order) = (None, EngineOrder::Emergency);
         };
         // A course the captain did not set itself and the ship is still under way on: a script's path or one the player drew. An
         // ended path (no waypoints left) or leftover points of a stopped ship are none.
@@ -571,9 +672,9 @@ pub fn ai(
             continue;
         }
         let Some((foe_pos, foe_radius, foe_base, foe_aim)) = foe else {
-            // With no target an Aggressive ship explores (a mission ship on a path keeps to it: PROVISIONAL); the others keep a path or
-            // stop dead (a formation is the fleet's, above).
-            if aggressive && !human && explicit.is_none() && !(campaign && path) {
+            // With no target an Aggressive ship explores (a ship on a script's or the player's path keeps to it, on every map:
+            // PROVISIONAL); the others keep a path or stop dead (a formation is the fleet's, above).
+            if aggressive && !human && explicit.is_none() && !path {
                 explore_now(&mut s, &mut explore, &mut rng);
                 courses.insert(e, s.waypoints[0]);
             } else if !path {
@@ -600,11 +701,11 @@ pub fn ai(
         let r = if foe_base { range[1] } else { range[0] };
         let gap = attack::range_gap(routine, tf.translation, class.radius, foe_pos, foe_radius, foe_aim);
         let at = if routine == attack::Routine::Ram { foe_pos } else { foe_aim };
-        let submerged = cloaks.get(e).is_ok_and(|c| c.level() == 1.0);
+        let submerged = cloaks.get(e).is_ok_and(|c| c.state == crate::cloak::State::Full);
         let ranges = if routine == attack::Routine::Frontal { attack::frontal_ranges(r, submerged) } else { (r, r) };
         let breakoff = breakoffs.entry(e).or_default();
         let Some(course) = attack::course_to(routine, tf.translation, s.heading, at, gap, ranges, now, breakoff) else {
-            s.waypoints = kept; // no new course: the one it held stands, with its speed order
+            s.waypoints = kept; // no new course: the one it held stands (clamped when it was given), with its speed order
             continue;
         };
         s.throttle = if routine == attack::Routine::Standoff && breakoff.is_none() {
@@ -612,8 +713,9 @@ pub fn ai(
         } else {
             attack::throttle(routine, key, tf.translation, s.heading, course[0])
         };
-        courses.insert(e, *course.last().unwrap_or(&tf.translation));
-        (s.waypoints, s.goal, s.order) = (course, None, EngineOrder::Emergency);
+        s.set_course(tf.translation, course);
+        courses.insert(e, *s.waypoints.last().unwrap_or(&tf.translation));
+        (s.goal, s.order) = (None, EngineOrder::Emergency);
         // A finished chase waits for orders at its last point (rules::mission_ai's path end).
         if let Ok(mut m) = scripted.get_mut(e) {
             m.stop_at_end = true;
@@ -648,20 +750,16 @@ pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, hea
         // 1/s; retail settles with this rate for every order change. A towed hull keeps it: it brakes itself and the tow keeper
         // drags it along (collision.rs). Thrust divided by both masses against a drag set by the hull's own lowers a tower's
         // terminal speed to M / (M + tow mass) of its top speed.
-        let drag = ph.thrust / ph.mass / ph.max_speed;
+        // A hull with no top speed has no engine (a static object such as the armed asteroids, which a mod may make playable):
+        // it holds still instead of dividing by zero, which made its position NaN and blanked the whole view.
+        let drag = if ph.max_speed > 0.0 { ph.thrust / ph.mass / ph.max_speed } else { f32::INFINITY };
         let fraction = ship.ordered();
         let target = fraction * max_speed(ship, class, health) * ship.avoid * ph.mass / (ph.mass + ship.tow_mass);
         let mut want = None;
         if let Some(&wp) = ship.waypoints.first() {
-            let d = wp - tf.translation;
-            let dist = d.length();
-            // Intermediate markers are taken early (about 3 s of travel) so the ship cuts the corner instead of overshooting wide.
-            let reach = if ship.waypoints.len() > 1 { (ship.speed.abs() * 3.0).max(3.0) } else { 3.0 };
-            if dist < reach {
-                // The original ship sails straight on past the last marker at the same order and speed.
-                ship.waypoints.remove(0);
-            } else {
-                want = Some(crate::geom::heading_of(d));
+            // The original ship sails straight on past the last marker at the same order and speed.
+            if !reached(&mut ship.waypoints, tf.translation, ship.speed.abs()) {
+                want = Some(crate::geom::heading_of(wp - tf.translation));
             }
         } else if let Some(g) = ship.goal {
             want = Some(g);
@@ -683,18 +781,10 @@ pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, hea
         let (steer, boost) = (ship.helm.steer, ship.helm.boost);
         // Turning follows the original's ship physics (docs/re/movement.md). Assumed mapping (not verified):
         // rudder in [-1,1] is `steer`, and the torque scale is WOT MaxAngularAcceleration.
-        let v = ship.speed.abs();
-        let mut a = steer * TURN_SCALE * ship.crew_turn * boost * ph.max_ang_acc * (1.0 - 1.0 / (0.1 * v + 1.0)) * combat::turn_factor(class, health);
-        if v > 0.67 * ph.max_speed {
-            a /= 3.0
-        } else if v < 0.33 * ph.max_speed {
-            a *= 5.0 / 3.0
-        }
-        a -= ship.ang_vel.signum() * ship.ang_vel * ship.ang_vel * ph.rot_friction; // quadratic rotational drag
-        a = a.clamp(-60.0, 60.0);
+        let a = rudder_accel(steer * TURN_SCALE * ship.crew_turn * boost, combat::turn_factor(class, health), ship.speed.abs(), ship.ang_vel, ph);
         ship.ang_vel += a * dt;
         ship.heading += ship.ang_vel * dt;
-        ship.speed = approach_speed(ship.speed, target, drag, dt);
+        ship.speed = if drag.is_finite() { approach_speed(ship.speed, target, drag, dt) } else { 0.0 };
         let fwd = Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading));
         tf.translation += fwd * ship.speed * dt;
         // Roll about the bow axis toward the rudder, rate-limited; none at Emergency Speed (measured, docs/re/movement.md) and none
@@ -708,31 +798,61 @@ pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, hea
     }
 }
 
+/// The rudder's angular acceleration in the ship physics (docs/re/movement.md), for ships and whales alike: `gain` (the rudder times the
+/// hull's turn multipliers) x MaxAngularAcceleration x (1 - 1 / (0.1 v + 1)) x `factor` (the damage turn factor), a third of that above
+/// 0.67 of top speed and 5/3 of it below 0.33, less the quadratic rotational drag on `ang_vel`, held to +-60.
+pub fn rudder_accel(gain: f32, factor: f32, v: f32, ang_vel: f32, ph: &crate::data::Physics) -> f32 {
+    let mut a = gain * ph.max_ang_acc * (1.0 - 1.0 / (0.1 * v + 1.0)) * factor;
+    if v > 0.67 * ph.max_speed {
+        a /= 3.0
+    } else if v < 0.33 * ph.max_speed {
+        a *= 5.0 / 3.0
+    }
+    a -= ang_vel.signum() * ang_vel * ang_vel * ph.rot_friction; // quadratic rotational drag
+    a.clamp(-60.0, 60.0)
+}
+
+/// The waypoint follower's arrival test, for ships and dragons alike (#951): the first point of `waypoints` counts as reached, and is
+/// dropped, within 3 of `pos` when it is the last, and within about 3 s of travel at `speed` (at least 3) when more follow, so the mover
+/// cuts the corner instead of overshooting wide. Returns whether it dropped one.
+pub fn reached(waypoints: &mut Vec<Vec3>, pos: Vec3, speed: f32) -> bool {
+    let Some(&wp) = waypoints.first() else { return false };
+    let reach = if waypoints.len() > 1 { (speed * 3.0).max(3.0) } else { 3.0 };
+    let hit = wp.distance(pos) < reach;
+    if hit {
+        waypoints.remove(0);
+    }
+    hit
+}
+
 pub fn approach_speed(speed: f32, target: f32, rate: f32, dt: f32) -> f32 {
     let next = target + (speed - target) * ops::exp(-rate * dt);
     // The snap is the engine braking through STOP_SNAP; a slow push (collision, tow) still settles gradually.
     if target == 0.0 && (next.abs() < 0.01 || speed.abs() >= STOP_SNAP && next.abs() < STOP_SNAP) { 0.0 } else { next }
 }
 
-/// The player a ship belongs to now: its mission owner, else its fleet's (a capture moves both); none for a ship of neither.
+/// The rules' player name of a ship's owner: its side's player in the alliance table; none for an entity that is no ship.
 pub fn owner_of(world: &World, e: Entity) -> Option<crate::names::Owner> {
-    world.get::<campaign::MissionShip>(e).map(|m| m.owner.clone()).or_else(|| world.get::<FleetMember>(e).map(|f| f.0.clone()))
+    let table = world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty());
+    world.get::<Ship>(e).map(|s| table.owner(s.side))
 }
 
-/// Fleet identity is not allegiance: allied skirmish players have different owners.
+/// A ship of a player's fleet, `.0` its place in the roster order. The fleet is its owner's (`Ship::side`): a capture or a rule's owner
+/// change moves the ship to the new owner's fleet. Allied skirmish players have fleets of their own.
 #[derive(Component, Clone)]
-pub struct FleetMember(pub crate::names::Owner, pub usize);
+pub struct FleetMember(pub usize);
 
-/// Whether a ship belongs to a human player (#369 D, docs/re/fleet-controls.md): a fleet ship when a person plays its fleet
-/// (`commands::Players`), whatever its side, so a second human's ships count on any team. Without a table (unit tests, a battle
+/// Whether a ship belongs to a human player (#369 D, docs/re/fleet-controls.md): a fleet ship when a person plays its owner
+/// (`commands::Players`), whatever its team, so a second human's ships count on any team. Without a table (unit tests, a battle
 /// before setup) the local fleet is the human's; a ship in no fleet counts when it is on the player's side. Allied computer fleets
 /// are not human. This is the "human player" question (the captain's repair docking and exploring, fire and ram damage scaling, the
 /// battle report, and through `combat::difficulty` the difficulty factor of every hit); a human *captain* is a different one, the
 /// command ship only (`commands::Commander`, collision's `humans`).
 pub fn is_human_ship(side: Side, member: Option<&FleetMember>, players: Option<&crate::commands::Players>, fleets: Option<&Fleets>) -> bool {
     match (member, players.filter(|p| !p.list.is_empty())) {
-        (Some(m), Some(p)) => p.human_owner(&m.0),
-        _ => side == Side::Player && member.is_none_or(|m| fleets.is_none_or(|f| m.0 == f.local)),
+        (Some(_), Some(p)) => p.human_side(side),
+        (Some(_), None) => fleets.map_or(side == Side::Player, |f| side == f.local),
+        (None, _) => side == Side::Player,
     }
 }
 
@@ -777,8 +897,10 @@ pub struct Fleet {
 }
 #[derive(Resource, Default)]
 pub struct Fleets {
-    pub groups: std::collections::BTreeMap<crate::names::Owner, Fleet>,
-    pub local: crate::names::Owner,
+    /// Each player's fleet, by its owner.
+    pub groups: std::collections::BTreeMap<Side, Fleet>,
+    /// The owner of the fleet this machine commands.
+    pub local: Side,
     pub selected: Option<Entity>,
     pub bar_open: bool,
     pub commands_open: bool,
@@ -949,10 +1071,10 @@ fn captain_target_valid(world: &World, actor: Entity, target: Entity) -> bool {
         && world.get::<Health>(target).is_none_or(|h| !h.destroyed)
         && world.get::<combat::Asteroid>(target).is_none_or(|a| a.hp > 0.0)
         && world.get::<environment::SpaceAnimal>(target).is_none_or(|a| a.visible)
-        && world
-            .get::<Ship>(actor)
-            .zip(world.get::<Ship>(target))
-            .is_none_or(|(a, b)| world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty()).hostile(a.side, b.side))
+        && world.get::<Ship>(actor).and(world.get::<Ship>(target)).is_none_or(|_| {
+            let party = |e: Entity| crate::alliance::Party::of(world, e);
+            party(actor).zip(party(target)).is_none_or(|(a, b)| world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty()).hostile(a, b))
+        })
 }
 
 /// Reconcile live ownership, retaining roster order. PROVISIONAL loss fallback: first living member;
@@ -960,10 +1082,10 @@ fn captain_target_valid(world: &World, actor: Entity, target: Entity) -> bool {
 pub fn reconcile_fleets(world: &mut World) {
     let humans = crate::commands::humans(world);
     let mut live: Vec<_> = world
-        .query::<(Entity, &Ship, &Health, &FleetMember, Option<&campaign::MissionShip>, Option<&crate::scenario::SpawnIndex>)>()
+        .query::<(Entity, &Ship, &Health, &FleetMember, Option<&crate::scenario::SpawnIndex>)>()
         .iter(world)
-        .filter(|(_, _, h, _, _, _)| !h.destroyed)
-        .map(|(e, _, _, f, m, i)| (e, m.map_or_else(|| f.0.clone(), |m| m.owner.clone()), f.1, i.copied()))
+        .filter(|(_, _, h, _, _)| !h.destroyed)
+        .map(|(e, s, _, f, i)| (e, s.side, f.0, i.copied()))
         .collect();
     live.sort_by_key(|s| (s.2, s.3));
     world.resource_scope(|world, mut fleets: Mut<Fleets>| {
@@ -971,7 +1093,7 @@ pub fn reconcile_fleets(world: &mut World) {
             fleet.members.retain(|e| live.iter().any(|s| s.0 == *e && s.1 == *owner));
         }
         for (e, owner, _, _) in &live {
-            let f = fleets.groups.entry(owner.clone()).or_default();
+            let f = fleets.groups.entry(*owner).or_default();
             let joined = !f.members.contains(e);
             if joined {
                 f.members.push(*e);
@@ -1000,8 +1122,7 @@ pub fn reconcile_fleets(world: &mut World) {
             // original's handoff of the cap after a capture or loss has not been observed. Only a command ship that is still the human's
             // (sunk, not captured) hands its cap on, and never a 0: a captured ship's cap is the new owner's rules', and a 0 (an NIS stop)
             // would strand the player again. Otherwise the replacement gets full throttle.
-            let cap =
-                command.filter(|e| owner_of(world, *e).as_deref() == Some(owner.as_str())).and_then(|e| world.get::<Ship>(e)).map(|s| s.cap).filter(|c| *c > 0.0).unwrap_or(1.0);
+            let cap = command.and_then(|e| world.get::<Ship>(e)).filter(|s| s.side == *owner).map(|s| s.cap).filter(|c| *c > 0.0).unwrap_or(1.0);
             if let Some(e) = command {
                 world.entity_mut(e).remove::<Commander>();
             }
@@ -1035,9 +1156,9 @@ pub fn reconcile_fleets(world: &mut World) {
     });
 }
 
-pub fn set_formation(world: &mut World, owner: &str, kind: Option<Formation>, hold: bool) {
+pub fn set_formation(world: &mut World, owner: Side, kind: Option<Formation>, hold: bool) {
     reconcile_fleets(world);
-    let Some(fleet) = world.resource_mut::<Fleets>().groups.get_mut(owner).map(|f| {
+    let Some(fleet) = world.resource_mut::<Fleets>().groups.get_mut(&owner).map(|f| {
         if let Some(k) = kind {
             f.formation = k;
         }
@@ -1089,18 +1210,19 @@ fn install_primary(world: &mut World, candidate: Entity, player: PlayerId) {
     }
 }
 
-/// P (Change Primary): `candidate` becomes `player`'s command ship, its old one a captain again (skirmish only, unless `scripted`: a
-/// rule's hand-over, which may also move a ship of another group into the player's fleet). Only the local player's selection follows.
+/// P (Change Primary): `candidate` becomes `player`'s command ship, its old one a captain again (the key does nothing on a campaign
+/// map, `scenario::Battle`, unless `scripted`: a rule's hand-over, which may also move a ship of another group into the player's
+/// fleet). Only the local player's selection follows.
 pub fn promote(world: &mut World, player: PlayerId, candidate: Entity, scripted: bool) -> bool {
-    if !scripted && world.contains_resource::<campaign::Mission>() {
+    if !scripted && crate::scenario::Battle::campaign(world.get_resource()) {
         return false;
     }
     let Some(owner) = crate::commands::fleet_of(world, player) else { return false };
     let local = player == crate::commands::local_player(world);
     if scripted && world.get::<Health>(candidate).is_some_and(|h| !h.destroyed) {
         // PROVISIONAL cross-group script handoff: transfer candidate to the local fleet, retaining other group members.
-        if let Some(mut m) = world.get_mut::<campaign::MissionShip>(candidate) {
-            m.owner = owner.clone();
+        if let Some(mut s) = world.get_mut::<Ship>(candidate) {
+            s.side = owner;
         }
     }
     reconcile_fleets(world);
@@ -1149,8 +1271,8 @@ pub fn aggressive(world: &mut World, e: Entity) {
     }
 }
 
-pub fn fleet_help(world: &mut World, owner: &str, attack: bool) {
-    let Some(fleet) = world.resource::<Fleets>().groups.get(owner).cloned() else { return };
+pub fn fleet_help(world: &mut World, owner: Side, attack: bool) {
+    let Some(fleet) = world.resource::<Fleets>().groups.get(&owner).cloned() else { return };
     let target = if fleet.members.first().copied() == world.resource::<Fleets>().primary() {
         fleet.members.first().and_then(|e| world.get::<TargetSlot>(*e)).and_then(TargetSlot::ordered).map(|o| o.0)
     } else {
@@ -1160,7 +1282,7 @@ pub fn fleet_help(world: &mut World, owner: &str, attack: bool) {
     if attack && target.is_none() {
         return;
     }
-    if !attack && let Some(f) = world.resource_mut::<Fleets>().groups.get_mut(owner) {
+    if !attack && let Some(f) = world.resource_mut::<Fleets>().groups.get_mut(&owner) {
         f.cease_fire = !f.cease_fire;
     }
     // Fleet attack copies the command ship's slot, its aim point included, into each secondary's (procyon-re `evidence/ai-captain/`).
@@ -1245,7 +1367,9 @@ pub(crate) struct FollowHelm {
 }
 
 /// Puts a follower on its station: the course (`aim` while farther than 3 from the slot), the heading to hold, and the speed order and
-/// throttle for `wanted`. Shared by the fleet's followers (`fleet_follow`) and `OP Follow Group` (rules/systems/mission_ai.rs).
+/// throttle for `wanted`. Shared by the fleet's followers (`fleet_follow`) and `OP Follow Group` (rules/systems/mission_ai.rs). The
+/// point skips the border zone's clamp: a formation slot is followed as it is, and a captain's destination was clamped once when the
+/// order was given (`commands.rs`).
 pub(crate) fn follow_station(ship: &mut Ship, aim: Vec3, distance: f32, goal: Option<f32>, wanted: f32, helm: FollowHelm) {
     ship.waypoints = if distance > 3.0 { vec![aim] } else { vec![] };
     ship.goal = goal;

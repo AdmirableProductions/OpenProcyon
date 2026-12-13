@@ -65,8 +65,10 @@ pub struct MapDoc {
     pub name: Option<String>,
     /// Description shown in the lists (default empty).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-multiline" = true))]
     pub description: Option<String>,
-    /// `true`: the map is offered in the skirmish menu (default `false`).
+    /// No longer read (#939): the skirmish lists show every map that is not a campaign map (`campaign`) and has no `mission.json`.
+    /// The importer still writes `true` on the retail skirmish maps; the key is kept so existing files still parse.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub skirmish: Option<bool>,
     /// `true`: an open map where the players assemble their fleets; `false`: a historical map with pre-placed `ships` (default `false`).
@@ -75,7 +77,7 @@ pub struct MapDoc {
     /// A sky name: a retail one (`skybox_22_Layer1`, the `_LayerN` suffix is dropped) or a mod's own sky mesh or HD sky (default `skybox_07`).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub sky: Option<String>,
-    /// Music track of a skirmish map (default `BTL_NavyBig_Full02`). Not read for a mission: its `Play Music Track` rule chooses.
+    /// The map's music track, the one its world-start `Play Music Track` rule plays. The battle plays it only on a skirmish map without a script; otherwise the rules start the music.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub music: Option<String>,
     /// The star map picture: a name (retail) or `true`. Either one turns the picture on; the file is `maps/<id>/backdrop.png`. PROVISIONAL:
@@ -88,6 +90,19 @@ pub struct MapDoc {
     /// Half the side of the map's square (default 1000).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub world_half: Option<f64>,
+    /// The world box's low corner, buffer band included (game axes x, y, z; retail `World Size - Min`): with `world_max`, a ship's
+    /// default border zone (#951). Optional, added after format 1 was frozen: without both, the zone is the square of `world_half`.
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub world_min: Option<[f64; 3]>,
+    /// The world box's high corner (retail `World Size - Max`); see `world_min`.
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub world_max: Option<[f64; 3]>,
+    /// The map's campaign flag (retail `IsCampaign`: the 13 missions and both tutorials). On a campaign map a computer ship looks for
+    /// a target and a repair dock only within its scan range, a tender gives the full refit, and the change-command-ship key does
+    /// nothing (`scenario::Battle`); the skirmish map lists leave it out (`menu::skirmish_maps`). Default: `true` for a map with a `mission.json` (a custom mission, or an import from before the
+    /// key), `false` otherwise.
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub campaign: Option<bool>,
     /// `true`: the lobby may change alliances (default `false`). Skirmish maps.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub alliance_change: Option<bool>,
@@ -135,8 +150,8 @@ pub struct MapDoc {
     #[serde(default, deserialize_with = "lenient_list")]
     #[schemars(with = "Vec<MineDoc>")]
     pub mines: Vec<MineDoc>,
-    /// The map's own end rules (skirmish): the first whose conditions all hold ends the game. A map without usable rules keeps the plain
-    /// "no enemy ships left" outcome. (In `script.json`, `victory` is the string `"script"`; here it is a list.)
+    /// No longer read (#939 step 8): a copy of the end rules of the map's `script.json`, which the importer still writes. A map's end
+    /// rules live only in its script, as in the original; the key is kept so existing files still parse.
     #[serde(default, deserialize_with = "lenient_list")]
     #[schemars(with = "Vec<VictoryRuleDoc>")]
     pub victory: Vec<VictoryRuleDoc>,
@@ -160,9 +175,21 @@ impl MapDoc {
     pub fn description_or_empty(&self) -> &str {
         self.description.as_deref().unwrap_or_default()
     }
+    /// `campaign`, else whether the map is a mission (has a `mission.json`): files written before the key keep the rules they had.
+    pub fn is_campaign(&self, mission: bool) -> bool {
+        self.campaign.unwrap_or(mission)
+    }
     /// `world_half`, default 1000.
     pub fn half(&self) -> f64 {
         self.world_half.unwrap_or(1000.0)
+    }
+    /// A ship's default border zone (#951), game axes (x, y): `world_min`..`world_max` when both are given and each low corner lies
+    /// below the high one, else the square of `half`.
+    pub fn world_box(&self) -> ([f64; 2], [f64; 2]) {
+        match (self.world_min, self.world_max) {
+            (Some(lo), Some(hi)) if lo[0] < hi[0] && lo[1] < hi[1] => ([lo[0], lo[1]], [hi[0], hi[1]]),
+            _ => ([-self.half(), -self.half()], [self.half(), self.half()]),
+        }
     }
     /// Whether the map asks for a star map picture: `true` or a non-empty name.
     pub fn wants_backdrop(&self) -> bool {
@@ -492,8 +519,7 @@ pub struct VictoryConditionDoc {
     /// `Does Group Contain Unit Name`: the game's `"TRUE"` / `"FALSE"` string (any case; anything else is false).
     #[serde(rename = "Exists?", default, deserialize_with = "crate::data::lenient")]
     pub exists: Option<String>,
-    /// Retail rule fields the exporter keeps on a condition. The skirmish victory reader does not read them (it takes `objects` or
-    /// `group`); they are the spelling and types of the mission rule conditions (`docs/rule-types.md`, `--dump-rule-schema`):
+    /// Retail rule fields the exporter keeps on a condition. They are the spelling and types of the mission rule conditions (`docs/rule-types.md`, `--dump-rule-schema`):
     /// `Group/Unit Name`, `Group Name`, `Unit Name` and `Group/Unit` name a group or unit (text), `Volume Name` a volume (text),
     /// `Vital Section` a section kind (text; the rules ignore it).
     #[serde(rename = "Group/Unit Name", default, deserialize_with = "crate::data::lenient")]
@@ -524,12 +550,16 @@ pub struct VictoryConditionDoc {
 /// The JSON Schema of `map.json`, generated from [`MapDoc`].
 pub fn schema() -> Value {
     let mut v = serde_json::to_value(schemars::SchemaGenerator::default().into_root_schema_for::<MapDoc>()).expect("schema is JSON");
-    // `extends` and `set` are consumed by the overlay merge before the loader reads the map (docs/modding.md "Extending a file").
+    // `extends`, `set` and `unset` are consumed by the overlay merge before the loader reads the map (docs/modding.md "Extending a file").
     if let Some(props) = v["properties"].as_object_mut() {
         props.insert("extends".into(), serde_json::json!({"type": "string", "description": "Not part of the map: the id of the map this file extends. The mod merge lays this file over `maps/<id>/map.json` before the game reads it."}));
         props.insert(
             "set".into(),
             serde_json::json!({"type": "object", "description": "Not part of the map: with `extends`, JSON pointers (`/objects/0/pos`) mapped to the value that replaces what the merge left there; reaches inside arrays."}),
+        );
+        props.insert(
+            "unset".into(),
+            serde_json::json!({"type": "array", "items": {"type": "string"}, "description": "Not part of the map: with `extends`, JSON pointers of object keys the merged map should not have; removed after `set`."}),
         );
     }
     v
@@ -640,6 +670,12 @@ mod tests {
         assert_eq!(d.alliances, Some(vec![["A".to_string(), "B".to_string()]]));
         assert_eq!((d.sky.as_deref(), d.music.as_deref(), d.half()), (Some("skybox_99_Layer1"), Some("Track"), 1500.5));
         assert!(d.wants_backdrop() && d.schema.is_some() && d.name_id.is_some() && d.desc_id.is_some());
+        assert_eq!(d.world_box(), ([-1500.5, -1500.5], [1500.5, 1500.5]), "no world box: the square of world_half");
+        let boxed = MapDoc::from_value(&json!({"world_half": 1600, "world_min": [-2100, -1750, -750], "world_max": [2100, 1750, 750]}));
+        assert_eq!(boxed.world_box(), ([-2100.0, -1750.0], [2100.0, 1750.0]), "the world box, buffer band included");
+        assert_eq!(MapDoc::from_value(&json!({"world_min": "x", "world_max": [1, 2, 3]})).world_box(), ([-1000.0, -1000.0], [1000.0, 1000.0]));
+        let swapped = MapDoc::from_value(&json!({"world_half": 500, "world_min": [2000, 2000, 0], "world_max": [-2000, -2000, 0]}));
+        assert_eq!(swapped.world_box(), ([-500.0, -500.0], [500.0, 500.0]), "a box with its corners swapped is no box");
         let l = d.lighting.as_ref().unwrap();
         assert_eq!(
             (l.roof.as_ref().unwrap().at(2), l.roof_direction.as_ref().unwrap().at(2), l.floor.as_ref().unwrap().numbers().count(), l.ambient.as_ref().unwrap().at(3)),
@@ -676,6 +712,14 @@ mod tests {
         assert_eq!((c.len(), c[0].kind.as_deref(), c[0].objects.as_ref().unwrap().len(), c[0].group.as_deref()), (5, Some("Group Destroyed"), 2, Some("G")));
         assert_eq!((c[1].team_name.as_deref(), c[1].points, c[2].polygon.as_ref().unwrap().len()), (Some("T0"), Some(100), 3));
         assert_eq!((c[3].equivalence.as_deref(), c[3].damage_percent, c[4].exists.as_deref()), (Some(">"), Some(0.5), Some("TRUE")));
+    }
+
+    #[test]
+    fn the_campaign_flag_is_the_maps_own_and_a_file_without_it_keeps_its_old_kind() {
+        let flag = |v: Value, mission| MapDoc::from_value(&v).is_campaign(mission);
+        assert!(flag(json!({"campaign": true}), false) && !flag(json!({"campaign": false}), true), "the key wins");
+        assert!(flag(json!({}), true) && !flag(json!({}), false), "absent: a mission is a campaign map, a skirmish map is not");
+        assert!(!flag(json!({"campaign": "yes"}), false), "a wrong type counts as absent");
     }
 
     #[test]
@@ -757,6 +801,8 @@ mod tests {
             "backdrop",
             "lighting",
             "world_half",
+            "world_min",
+            "world_max",
             "alliance_change",
             "alliances",
             "islands_make_sounds",
@@ -771,6 +817,7 @@ mod tests {
             "victory",
             "extends",
             "set",
+            "unset",
         ] {
             assert!(s["properties"][key].is_object(), "{key}");
         }
@@ -853,6 +900,9 @@ mod tests {
                 assert_eq!(v["id"].as_i64(), o.id, "{id}");
             }
             assert_eq!(value["world_half"].as_f64(), doc.world_half, "{id}");
+            // the campaign flag: the 13 missions and both tutorials, no skirmish map (retail `IsCampaign`)
+            let retail_campaign = crate::campaign::is_campaign(&id) || matches!(id.as_str(), "tutorial" | "basic_tutorial");
+            assert_eq!(doc.is_campaign(entry.path().join("mission.json").is_file()), retail_campaign, "{id}: campaign flag");
             assert_eq!(value["name"].as_str().unwrap_or_default(), doc.name_or_empty(), "{id}");
         }
         assert!(maps > 0, "no maps under {}: import the game assets first", crate::assets_dir().display());

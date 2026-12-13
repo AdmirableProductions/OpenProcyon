@@ -1,5 +1,5 @@
-//! Mission AI, the rules' scripted layer over the computer captain (`ship::ai`): sides, hold fire, attack orders, tows, border
-//! leashes, follow orders and path following.
+//! Mission AI, the rules' scripted layer over the computer captain (`ship::ai`): sides, hold fire, attack orders, tows, follow
+//! orders and path following. Border zones are the waypoint follower's (`border.rs`).
 
 use super::*;
 use crate::EngineOrder;
@@ -7,7 +7,7 @@ use crate::EngineOrder;
 /// Owners -> sides, hold fire, the script's attack orders and scripted movement for every unit but the player's; towing. Runs after
 /// the captain (`ship::ai`), which picks targets and attacks.
 pub(super) fn mission_ai(
-    mission: Option<Res<Mission>>,
+    mission: Option<Res<BattleScript>>,
     lib: Res<Library>,
     rocks: Query<(Entity, &Transform, &Asteroid), Without<Ship>>,
     mut ships: Query<(
@@ -32,9 +32,10 @@ pub(super) fn mission_ai(
     let tows = tows.as_deref().map_or(&[][..], |t| &t.0[..]);
     // Targets for orders and hostility: ships, then rocks (rocks only answer attack orders, never hostility); tagged with TWT groups.
     let unit = |e, id, name: &str, owner: &str, pos, alive| Unit { name: name.into(), owner: owner.into(), alive, visible: alive, ..Unit::new(e, id, pos) };
-    // Lifeboats (mission 4's pre-placed ones) are never an enemy or a target, whoever owns them.
+    // Lifeboats (mission 4's pre-placed ones) are left out: the relation test makes them friendly to everyone, so an attack order that
+    // named one would only be dropped by the captain (`ship::ai`), and they lead no follower.
     let mut snap: Vec<Unit> =
-        ships.iter().filter(|s| !boats.contains(s.0)).map(|(e, _, tf, h, m, ..)| unit(e, m.id, &m.name, &m.owner, tf.translation, !h.destroyed && m.visible)).collect();
+        ships.iter().filter(|s| !boats.contains(s.0)).map(|(e, s, tf, h, m, ..)| unit(e, m.id, &m.name, &table.owner(s.side), tf.translation, !h.destroyed && m.visible)).collect();
     let n_ships = snap.len();
     snap.extend(rocks.iter().map(|(e, tf, a)| unit(e, a.id, &a.kind, &a.group, tf.translation, a.hp > 0.0)));
     sc.tag(&mut snap);
@@ -50,16 +51,10 @@ pub(super) fn mission_ai(
         line.iter().take_while(|l| l.1 != e).filter(|l| (&l.2, l.3, l.4) == (&me.2, me.3, me.4)).count()
     };
     for (e, mut ship, tf, h, mut ms, primary, pilot, abandoned) in &mut ships {
-        let is_boat = boats.contains(e);
-        // Each ship fights for its owner's side in the alliance table (an owner change moves it); a lifeboat for the human's.
-        let side = if is_boat { Side::Player } else { table.side_or_neutral(&ms.owner) };
-        if ship.side != side {
-            ship.side = side;
-        }
-        if is_boat {
+        if boats.contains(e) {
             continue; // drifts or sits where it was placed; no captain AI
         }
-        let hold = ms.stance == Stance::Dummy || sc.holds_fire(&ms.owner) || abandoned;
+        let hold = ms.stance == Stance::Dummy || sc.holds_fire(&table.owner(ship.side)) || abandoned;
         if ms.hold_fire != hold {
             ms.hold_fire = hold;
         }
@@ -84,31 +79,18 @@ pub(super) fn mission_ai(
             continue; // Movement/turning come from the shared tow constraint, not a rigid teleport.
         }
         if ms.towed_course.is_some() && !h.destroyed {
+            // The course it was given before the tow (clamped then) is taken up again as it was.
             ship.waypoints = ms.towed_course.take().unwrap_or_default();
             ship.order = EngineOrder::Full;
-        }
-        // Border zone: a ship outside its leash volume drops what it was doing and heads back (to its return point, else the
-        // zone's centre). PROVISIONAL: the original's border AI is unknown; this re-enters and resumes on the next frame inside.
-        if !primary
-            && !h.destroyed
-            && !busy.contains(e)
-            && let Some(back) = ms.border.as_deref().and_then(|z| leash(sc, z, ms.return_point, tf.translation))
-        {
-            ship.waypoints = vec![back];
-            ship.goal = None;
-            ship.order = EngineOrder::Full;
-            ship.throttle = None;
-            ms.stop_at_end = true;
-            continue;
         }
         if primary || h.destroyed || busy.contains(e) || held.contains(e) || pilot.is_some_and(crate::ship::FleetPilot::is_steering) {
             continue;
         }
-        // The captain's attack throttle stands between its thinks.
-        if captains.get(e).ok().and_then(crate::ship::TargetSlot::target).is_none() {
-            ship.throttle = None;
+        // The captain's attack throttle stands between its thinks; without a target the ship sails at the rules' throttle, if any.
+        if captains.get(e).ok().and_then(crate::ship::TargetSlot::target).is_none() && ship.throttle != ms.throttle {
+            ship.throttle = ms.throttle;
         }
-        // loops: restart an exhausted path
+        // loops: restart an exhausted path (its points were clamped when the path was given)
         if ship.waypoints.is_empty()
             && let Some(p) = ms.looping.clone()
         {
@@ -188,55 +170,52 @@ pub(super) fn mission_ai(
     }
 }
 
-/// Where a unit outside its border zone `zone` should head: its return point, else the zone's centre. None while inside
-/// (or when the zone is unknown).
-pub fn leash(sc: &Script, zone: &str, home: Option<Vec3>, pos: Vec3) -> Option<Vec3> {
-    let vol = sc.volume(zone);
-    if vol.len() < 3 || in_volume(vol, pos) {
-        return None;
-    }
-    home.or_else(|| vol.centroid().map(|c| Vec3::new(c.x, pos.y, -c.y)))
-}
-
-/// The human's command ship on a border zone (missions 3, 9): steered back inside with the helmsman's off-course line.
-/// PROVISIONAL: the retail helm takeover is not decoded; the ship turns for the zone and resumes the player's orders inside.
-pub(super) fn leash_player(mut mission: ResMut<Mission>, mut ships: Query<(&mut Ship, &Transform, &MissionShip, &Health), With<crate::commands::Commander>>, mut out: Local<bool>) {
-    let Ok((mut ship, tf, ms, h)) = ships.single_mut() else { return };
-    let back = ms.border.as_deref().filter(|_| !h.destroyed).and_then(|z| leash(&mission.script, z, ms.return_point, tf.translation));
-    match back {
-        Some(p) => {
-            if !*out {
-                mission.script.helm_off_course = true;
-            }
-            ship.waypoints = vec![p];
-            ship.goal = None;
-            if ship.order == EngineOrder::Stop {
-                ship.order = EngineOrder::Slow;
-            }
-        }
-        None if *out => {
-            ship.waypoints.clear();
-        }
-        None => {}
-    }
-    *out = back.is_some();
-}
-
+/// `Group to follow path` by mover (#951): when the group's first member is a ship of a fleet whose other members keep formation on
+/// their leader, the fleet's leader alone takes the path and the fleet follows it in formation; otherwise each member takes it in its own
+/// mover: a ship or a dragon on the waypoint follower (its border zone clamps every point; a loop restarts with the clamped points; only
+/// `loop` loops), the group's whales together on their path controller with the follow mode as it is (`swim::flock`: offsets from and
+/// closest start to their centroid). Ships and dragons each choose their closest start themselves. Rocks take it on their path controller (`apply`, through
+/// `AsteroidSetup`). `fleet`: the rule `Group to follow path` (a ship's own setup path never goes to its leader). PROVISIONAL: "a fleet with members" is read as a fleet holding
+/// formation (`FleetPilot::hold` on a member other than the leader): this engine puts every ship of an owner in one fleet roster.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn follow_path(
     ships: &mut Query<RuleShip>,
-    animals: &mut Query<(Entity, &mut crate::environment::SpaceAnimal, &mut Transform, &mut Visibility), Without<Ship>>,
+    animals: &mut apply::Animals,
+    dragons: &mut apply::Dragons,
+    fleets: Option<&crate::ship::Fleets>,
+    fleet: bool,
     units: &[Entity],
     points: &[Vec3],
     closest: bool,
-    looping: bool,
+    mode: crate::combat::PathMode,
 ) {
-    for e in units {
-        if let Ok((_, mut animal, tf, _)) = animals.get_mut(*e) {
-            animal.follow(points, tf.translation, closest, looping);
+    let looping = mode == crate::combat::PathMode::Loop;
+    let leader = units.first().filter(|_| fleet).and_then(|first| {
+        let fleet = fleets?.groups.get(&ships.get(*first).ok()?.ship.side).filter(|f| f.members.contains(first))?;
+        let formation = fleet.members.iter().skip(1).any(|m| ships.get(*m).ok().and_then(|s| s.pilot).is_some_and(|p| p.hold));
+        formation.then(|| fleet.members[0]).filter(|l| ships.contains(*l))
+    });
+    let members = leader.as_slice().iter().chain(if leader.is_some() { &[][..] } else { units });
+    // The group's whales, read before any of them is moved.
+    let whales: Vec<Entity> = members.clone().copied().filter(|e| animals.get(*e).is_ok_and(|a| a.4.is_some())).collect();
+    let at: Vec<Vec3> = whales.iter().filter_map(|e| animals.get(*e).ok()).map(|a| a.2.translation).collect();
+    let (paths, start) = crate::environment::swim::flock(&at, points, closest);
+    for (e, path) in whales.iter().zip(paths) {
+        if let Ok((.., Some(mut swim))) = animals.get_mut(*e) {
+            swim.set_path(path, start, mode);
+        }
+    }
+    for e in members {
+        if let Ok((_, _, tf, ..)) = animals.get(*e) {
+            if let Ok((mut d, _)) = dragons.get_mut(*e) {
+                d.set_course(tf.translation, points, closest, looping);
+            }
             continue;
         }
         let Ok(RuleShipItem { ship: mut sh, transform: tf, mission: mut ms, .. }) = ships.get_mut(*e) else { continue };
-        let full = points.to_vec(); // Continuous fleet followers supply leader-relative slots, not cloned path offsets.
+        // Continuous fleet followers supply leader-relative slots, not cloned path offsets.
+        sh.set_course(tf.translation, points.iter().copied());
+        let full = std::mem::take(&mut sh.waypoints);
         let from = if closest { (0..full.len()).nearest_to(tf.translation, |a| full[*a]).unwrap_or(0) } else { 0 };
         sh.throttle = None;
         ms.follow = None;

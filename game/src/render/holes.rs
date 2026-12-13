@@ -13,7 +13,8 @@
 //! The bending of the sky (`lensing`) and the hole's round shadow are drawn by the sky dome (`sky.rs` reads the holes), so they
 //! bend the clouds and stars too and always stay behind the ships; with no dome there is no bending.
 //!
-//! Only reads `blackhole::BlackHole`, `blackhole::Pull` and `blackhole::Swallowed`; nothing here changes what the hole does.
+//! Only reads `blackhole::BlackHole`, `blackhole::Pull` and `blackhole::Swallowed`, and (for `spaghetti`) a wreck or sinking hull's
+//! pose. Nothing here changes what the hole does, or that hull's transform.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::math::ops;
@@ -27,6 +28,8 @@ use serde_json::Value;
 use super::volnoise::NoiseVolume;
 use super::{Look, num, rgb};
 use crate::blackhole::{BlackHole, Pull, Swallowed};
+
+mod spaghetti;
 
 pub const SHADER: &str = "shaders/blackhole.wesl";
 
@@ -67,6 +70,9 @@ pub struct BlackHoles {
     pub volume: Option<(f32, f32)>,
     /// Not retail: `volume.opacity`. 0 (default) is the thin sheet; 1 is a denser veil that hides what sits behind the gas.
     pub opacity: f32,
+    /// Not retail: `spaghetti`. Absent: a wreck or a sinking hull is drawn as it is. Present and neutral (`stretch` 1, `thin` 1,
+    /// `vanish` 0): the same picture. Otherwise the mesh is elongated toward the hole. Drawing only.
+    pub spaghetti: Option<spaghetti::Spaghetti>,
 }
 
 /// How far down (0..1 of the depth) the whirlpool's funnel is at `share` of the pull radius: a gravity well, nearly flat at the
@@ -207,6 +213,7 @@ pub fn parse(v: &Value) -> Option<BlackHoles> {
             rim: rgb(&v["funnel"]["rim"]).unwrap_or(Vec3::new(0.3, 0.18, 0.65)).max(Vec3::ZERO),
             volume: v["volume"].is_object().then(|| (num(&v["volume"]["thickness"], 0.14).clamp(0.005, 0.5), num(&v["volume"]["steps"], 32.0).clamp(8.0, 96.0))),
             opacity: num(&v["volume"]["opacity"], 0.0).clamp(0.0, 1.0),
+            spaghetti: spaghetti::parse(&v["spaghetti"]),
         }
     })
 }
@@ -268,6 +275,10 @@ pub fn plugin(app: &mut App, look: &Look) {
     if look.black_holes.is_some() {
         app.add_plugins((MaterialPlugin::<HoleMaterial>::default(), MaterialPlugin::<HoleVolumeMaterial>::default(), MaterialPlugin::<RibbonMaterial>::default()))
             .add_systems(Update, (spawn_discs, spawn_volumes, update_discs, update_volumes, flash_on_swallow, ribbon_gain, restyle_ribbons, update_ribbons).chain());
+    }
+    // Off unless the profile names it. The tick puts drawn meshes back before gameplay; the picture is stretched after propagation.
+    if look.black_holes.as_ref().is_some_and(|b| b.spaghetti.is_some()) {
+        app.add_systems(FixedPreUpdate, spaghetti::restore).add_systems(PostUpdate, spaghetti::draw.after(bevy::transform::TransformSystems::Propagate));
     }
 }
 

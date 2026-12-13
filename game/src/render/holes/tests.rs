@@ -166,6 +166,7 @@ fn with_replace_the_vortex_strips_swap_to_the_thin_material_once_and_keep_their_
 fn defaults_leave_the_earlier_uniform_and_the_new_keys_neutral() {
     let b = parse(&json!({})).unwrap();
     assert_eq!((b.disc.sharpness, b.disc.detail, b.disc.particles.count, b.opacity), (1.0, 1.0, 0.0, 0.0));
+    assert!(b.spaghetti.is_none(), "spaghetti is off until a profile names it");
     assert!(!b.disc.annulus && b.volume.is_none());
     let pull = Pull::for_terrain("Terrain_BlackHole_Med").unwrap();
     let r = pull.radius;
@@ -256,6 +257,9 @@ fn the_remaster_profile_opts_into_the_tuned_look() {
     assert!(b.horizon < 0.25 && b.lensing > 0.04 && b.disc.spin > 0.0);
     assert!(b.disc.sharpness > 1.0 && b.disc.detail > 1.0 && b.disc.particles.count > 0.0);
     assert!(b.disc.annulus && b.volume.unwrap().0 < 0.02 && b.opacity == 0.0);
+    let s = b.spaghetti.expect("the remaster draws wrecks and sinking hulls out toward the hole");
+    assert!((s.stretch - 12.0).abs() < 1.0e-4 && (s.thin - 0.04).abs() < 1.0e-4 && (s.vanish - 0.01).abs() < 1.0e-4);
+    assert!(s.reach > b.horizon && s.reach < 1.0 && s.vanish < b.horizon, "full stretch sits on the small horizon, not at the rim");
 }
 
 #[test]

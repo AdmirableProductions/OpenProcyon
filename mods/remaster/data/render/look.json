@@ -60,7 +60,8 @@
     "ribbon_color": [1.0, 0.45, 0.1],
     "drop": 0.05,
     "volume": {"thickness": 0.01, "steps": 40, "opacity": 0},
-    "funnel": {"depth": 0.0, "throat": 0.2, "rim": [0.35, 0.07, 0.03]}
+    "funnel": {"depth": 0.0, "throat": 0.2, "rim": [0.35, 0.07, 0.03]},
+    "spaghetti": {"stretch": 12, "thin": 0.04, "reach": 0.6, "vanish": 0.01}
   },
   "nebulae": {
     "bolt": {"color": [0.45, 0.6, 1.0], "core": [1.0, 0.97, 0.9], "max_length": 120, "width": 0.9, "glow": 4.0, "brightness": 2.2, "seconds": 0.24, "segments": 16, "jitter": 0.09, "branches": 2},

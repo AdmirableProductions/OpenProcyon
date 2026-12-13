@@ -248,10 +248,15 @@ pub fn spawn(commands: &mut Commands, lib: &fx::FxLib, terrain: &str, pos: Vec3)
     fx::spawn(commands, lib, &format!("BlackHoleRibbons_{kind}"), Some(e), Transform::IDENTITY, Transform::from_translation(pos), false);
 }
 
-/// Unit direction of a hole's pull along `to_centre` (object to centre): turned SWIRL_DEGREES clockwise seen from above.
-fn pull_dir(to_centre: Vec3) -> Vec3 {
+/// Unit direction of the pull along `to_centre` (object to centre), including inside the core where [`Pull::at`] returns no
+/// force. Turned [`SWIRL_DEGREES`] clockwise seen from above: a pull from +X turns toward -Z.
+pub fn swirl_toward(to_centre: Vec3) -> Vec3 {
     // Bevy is y-up with game forward = -z, so clockwise seen from above is a negative turn about +y.
     Quat::from_rotation_y(-SWIRL_DEGREES.to_radians()) * to_centre.normalize_or_zero()
+}
+
+fn pull_dir(to_centre: Vec3) -> Vec3 {
+    swirl_toward(to_centre)
 }
 
 pub fn update(

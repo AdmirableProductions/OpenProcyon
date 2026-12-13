@@ -278,7 +278,7 @@ pub fn plugin(app: &mut App, look: &Look) {
     }
     // Off unless the profile names it. The tick puts drawn meshes back before gameplay; the picture is stretched after propagation.
     if look.black_holes.as_ref().is_some_and(|b| b.spaghetti.is_some()) {
-        app.add_systems(FixedPreUpdate, spaghetti::restore).add_systems(PostUpdate, spaghetti::draw.after(bevy::transform::TransformSystems::Propagate));
+        app.add_systems(FixedPreUpdate, spaghetti::restore).add_systems(PostUpdate, (spaghetti::draw, spaghetti::drift_debris).after(bevy::transform::TransformSystems::Propagate));
     }
 }
 

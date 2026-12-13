@@ -205,6 +205,33 @@ impl Fx {
     pub fn particle_count(&self) -> usize {
         self.prims.iter().map(|p| p.parts.len()).sum()
     }
+
+    /// Index into [`FxLib`] (`FxLib::name`).
+    pub fn effect(&self) -> usize {
+        self.eff
+    }
+}
+
+/// Not retail: a drawn warp for one effect. Particle positions in the simulation stay; `place` is how they are drawn.
+/// The drift is added after the stretch, so a cloud keeps its shape about `pivot` and then slides.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct DrawnWarp {
+    pub pivot: Vec3,
+    /// World direction the cloud is lengthened along. Not necessarily unit; [`DrawnWarp::place`] normalises it.
+    pub axis: Vec3,
+    pub along: f32,
+    pub across: f32,
+    pub drift: Vec3,
+}
+
+impl DrawnWarp {
+    /// `world` stretched about `pivot` along `axis` and then shifted by `drift`.
+    pub fn place(&self, world: Vec3) -> Vec3 {
+        let Some(axis) = self.axis.try_normalize() else { return world + self.drift };
+        let offset = world - self.pivot;
+        let parallel = axis * offset.dot(axis);
+        self.pivot + self.drift + parallel * self.along + (offset - parallel) * self.across
+    }
 }
 
 pub fn plugin(app: &mut App) {

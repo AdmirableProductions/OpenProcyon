@@ -91,7 +91,7 @@ pub(super) fn render_fx(
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut additive: ResMut<Assets<EffectMaterial>>,
     cam: Single<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>,
-    fx: Query<(&Fx, &GlobalTransform), (Without<super::HiddenFx>, Without<crate::environment::Unseen>)>,
+    fx: Query<(&Fx, &GlobalTransform, Option<&super::DrawnWarp>), (Without<super::HiddenFx>, Without<crate::environment::Unseen>)>,
     mut vis: Query<&mut Visibility>,
     // the quads of each pooled mesh, kept between frames
     mut batches: Local<HashMap<(usize, Blend), QuadBatch>>,
@@ -104,7 +104,7 @@ pub(super) fn render_fx(
         b.clear();
     }
     let unit = Rect::new(0.0, 0.0, 1.0, 1.0);
-    for (f, gt) in &fx {
+    for (f, gt, warp) in &fx {
         let eff = &lib.list[f.eff];
         for (prim, st) in eff.prims.iter().zip(&f.prims) {
             let Some(ti) = prim.tex else { continue };
@@ -116,7 +116,10 @@ pub(super) fn render_fx(
                 if age >= p.life {
                     continue;
                 }
-                let (pos, vel) = if prim.world { (pos, p.vel) } else { (gt.transform_point(pos), gt.affine().transform_vector3(p.vel)) };
+                let (mut pos, vel) = if prim.world { (pos, p.vel) } else { (gt.transform_point(pos), gt.affine().transform_vector3(p.vel)) };
+                if let Some(warp) = warp {
+                    pos = warp.place(pos);
+                }
                 let size = particle_size(prim, age, cam_pos.distance(pos)) * f.size_scale;
                 let col = [prim.rgb[0].at(age, 1.0), prim.rgb[1].at(age, 1.0), prim.rgb[2].at(age, 1.0), prim.alpha.at(age, 1.0)];
                 let tag = [p.seed, age / p.life];

@@ -191,6 +191,11 @@ impl FxLib {
         self.effects.iter().map(|(n, &i)| (n.as_str(), i))
     }
 
+    /// The effect file name for the index [`crate::fx::Fx::effect`] reports.
+    pub fn name(&self, index: usize) -> Option<&str> {
+        self.effects.iter().find(|(_, i)| **i == index).map(|(n, _)| n.as_str())
+    }
+
     /// The file name of a particle texture (`ParticleGroup::texture`), as the effect names it (`ThickSmoke.tga`).
     pub fn texture_name(&self, texture: usize) -> Option<&str> {
         self.tex_names.get(texture).map(String::as_str)
